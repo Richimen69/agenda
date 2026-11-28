@@ -24,22 +24,29 @@ export function normalizeDate(value) {
   // Número de serie de Excel (ej. 46206) — puede venir como number o string
   const asNumber = Number(value);
   if (!isNaN(asNumber) && asNumber > 20000 && asNumber < 60000) {
-    // 20000 ~ año 1954, 60000 ~ año 2064: rango razonable para evitar
-    // confundir un serial de fecha con un teléfono corto o un ID
     const excelEpoch = new Date(Date.UTC(1899, 11, 30));
     const converted = new Date(excelEpoch.getTime() + asNumber * 86400000);
     if (!isNaN(converted.getTime())) return converted.toISOString();
   }
 
-  // String tipo "2026-07-03" o "03/07/2026"
-  const parsed = new Date(value);
+  const str = String(value).trim();
+
+  // Formato DD/MM/YYYY o DD-MM-YYYY (ej. "21/11/2026")
+  const dmyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmyMatch) {
+    const [, day, month, year] = dmyMatch;
+    const parsed = new Date(
+      Date.UTC(Number(year), Number(month) - 1, Number(day), 12, 0, 0),
+    );
+    if (!isNaN(parsed.getTime())) return parsed.toISOString();
+  }
+
+  // Formato ISO u otros formatos estándar (ej. "2026-11-21")
+  const parsed = new Date(str);
   if (!isNaN(parsed.getTime())) return parsed.toISOString();
 
-  return null; // no se pudo parsear — mejor null que reventar Prisma
+  return null;
 }
-const FIELDS_ALSO_LOGGED_AS_COMMENT = {
-  lostReason: (value) => `Motivo (R2): ${value}`,
-};
 export const LEAD_FIELDS = [
   { key: "fullName", label: "Nombre completo", required: true },
   {
@@ -140,9 +147,7 @@ export const LEAD_FIELDS = [
     required: false,
     isComment: true,
     buildComment: (raw) =>
-      raw?.trim()
-        ? { text: `Motivo: ${raw.trim()}`, type: "USER_NOTE" }
-        : null,
+      raw?.trim() ? { text: `Motivo: ${raw.trim()}`, type: "USER_NOTE" } : null,
   },
   {
     key: "ventaFlag",
