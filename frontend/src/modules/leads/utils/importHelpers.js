@@ -47,6 +47,9 @@ export function normalizeDate(value) {
 
   return null;
 }
+const FIELDS_ALSO_LOGGED_AS_COMMENT = {
+  lostReason: (value) => `Motivo (R2): ${value}`,
+};
 export const LEAD_FIELDS = [
   { key: "fullName", label: "Nombre completo", required: true },
   {
