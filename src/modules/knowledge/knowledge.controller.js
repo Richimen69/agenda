@@ -360,7 +360,7 @@ export const getVehiclesByCategory = async (req, res) => {
 export const updateVehicle = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, engine, power, traction, torque, documentIds } = req.body;
+    const { name, engine, power, traction, torque, coverUrl, documentIds } = req.body;
 
     const vehicle = await prisma.vehicle.update({
       where: { id },
@@ -370,12 +370,13 @@ export const updateVehicle = async (req, res) => {
         power,
         traction,
         torque,
-        documents: {
-          set: [], // Limpia las relaciones actuales
-          connect: documentIds
-            ? documentIds.map((docId) => ({ id: docId }))
-            : [],
-        },
+        coverUrl,
+        ...(documentIds !== undefined && {
+          documents: {
+            set: [],
+            connect: documentIds.map((docId) => ({ id: docId })),
+          },
+        }),
       },
       include: { documents: true },
     });
