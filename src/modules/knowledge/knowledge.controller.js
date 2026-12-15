@@ -260,14 +260,18 @@ export const updateCategory = async (req, res) => {
     const { id } = req.params;
     const { name, description, icon, parentId, coverUrl } = req.body;
 
-    const category = await prisma.documentCategory.update({
-      where: { id },
-      data: { name, description, icon, parentId: parentId || null, coverUrl },
-    });
+    // Solo se tocan los campos que llegan en el body. Antes, una petición que
+    // solo traía coverUrl ponía parentId en null y la carpeta saltaba a la raíz.
+    const data = { name, description, icon, coverUrl };
+    if (parentId !== undefined) {
+      if (parentId === id) throw httpError(400, "Una carpeta no puede ser su propia carpeta padre");
+      data.parentId = parentId || null;
+    }
+
+    const category = await prisma.documentCategory.update({ where: { id }, data });
     res.status(200).json(category);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Error al actualizar la categoría." });
+    sendError(res, error, "Error al actualizar la categoría.");
   }
 };
 
@@ -333,15 +337,23 @@ export const getCategoryById = async (req, res) => {
     const docsIn = (...ids) => ids.flatMap((fid) => (fid && docsByFolder.get(fid)) || []);
     const uniqueById = (docs) => [...new Map(docs.map((d) => [d.id, d])).values()];
 
-    const vehicles = category.vehicles.map((v) => ({
+    const vehicles = category.vehicles.map((v) => {
+      // Lo que está en la carpeta de una versión pertenece SOLO a esa versión,
+      // aunque además se haya vinculado al vehículo al subirlo
+      const versionFolderIds = new Set(
+        v.versions.flatMap((ver) => [ver.albumFolderId, ver.docsFolderId]).filter(Boolean),
+      );
+      const linkedGeneral = v.documents.filter((d) => !versionFolderIds.has(d.categoryId));
+      return {
       ...v,
-      // Generales: raíz de Álbum/Documentos + vinculados directamente al vehículo
-      documents: uniqueById([...docsIn(v.albumFolderId, v.docsFolderId), ...v.documents]),
+      // Generales: raíz de Álbum/Documentos + vinculados al vehículo fuera de las versiones
+      documents: uniqueById([...docsIn(v.albumFolderId, v.docsFolderId), ...linkedGeneral]),
       versions: v.versions.map((ver) => ({
         ...ver,
         documents: docsIn(ver.albumFolderId, ver.docsFolderId),
       })),
-    }));
+      };
+    });
 
     // La carpeta de cada vehículo no se lista como subcarpeta: se entra desde su tarjeta
     const vehicleFolderIds = new Set(vehicles.map((v) => v.folderId).filter(Boolean));
