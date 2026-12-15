@@ -7,6 +7,95 @@ import {
 const prisma = new PrismaClient();
 
 // ==========================================
+// HELPERS: carpetas de vehículos y versiones
+// ==========================================
+// Estructura que se crea:
+//   <Carpeta elegida> › <Vehículo> › Álbum de fotos › <Versión>
+//                                  › Documentos     › <Versión>
+const VEHICLE_FOLDER_ICON = "Car";
+const ALBUM_FOLDER = { name: "Álbum de fotos", icon: "Image" };
+const DOCS_FOLDER = { name: "Documentos", icon: "FileText" };
+const VERSION_FIELDS = ["engine", "power", "torque", "traction", "coverUrl"];
+
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+const sendError = (res, error, fallback) => {
+  if (!error.status) console.error(`[Knowledge] ${fallback}:`, error);
+  res.status(error.status || 500).json({ error: error.status ? error.message : fallback });
+};
+
+const cleanText = (value) => {
+  if (value === undefined) return undefined;
+  const text = typeof value === "string" ? value.trim() : value;
+  return text ? text : null;
+};
+
+const pickVersionData = (v = {}) => ({
+  name: String(v.name ?? "").trim(),
+  engine: cleanText(v.engine) ?? null,
+  power: cleanText(v.power) ?? null,
+  torque: cleanText(v.torque) ?? null,
+  traction: cleanText(v.traction) ?? null,
+  coverUrl: cleanText(v.coverUrl) ?? null,
+});
+
+const createFolder = (tx, name, parentId, icon) =>
+  tx.documentCategory.create({ data: { name, parentId, icon } });
+
+// Crea las carpetas del vehículo que falten (también si alguien las borró a mano)
+const ensureVehicleFolders = async (tx, vehicle) => {
+  const ids = [vehicle.folderId, vehicle.albumFolderId, vehicle.docsFolderId].filter(Boolean);
+  const existing = new Set(
+    (await tx.documentCategory.findMany({ where: { id: { in: ids } }, select: { id: true } })).map(
+      (f) => f.id,
+    ),
+  );
+  const keep = (id) => (id && existing.has(id) ? id : null);
+
+  const folderId =
+    keep(vehicle.folderId) ||
+    (await createFolder(tx, vehicle.name, vehicle.categoryId, VEHICLE_FOLDER_ICON)).id;
+  const albumFolderId =
+    keep(vehicle.albumFolderId) ||
+    (await createFolder(tx, ALBUM_FOLDER.name, folderId, ALBUM_FOLDER.icon)).id;
+  const docsFolderId =
+    keep(vehicle.docsFolderId) ||
+    (await createFolder(tx, DOCS_FOLDER.name, folderId, DOCS_FOLDER.icon)).id;
+
+  if (
+    folderId === vehicle.folderId &&
+    albumFolderId === vehicle.albumFolderId &&
+    docsFolderId === vehicle.docsFolderId
+  )
+    return vehicle;
+
+  return tx.vehicle.update({
+    where: { id: vehicle.id },
+    data: { folderId, albumFolderId, docsFolderId },
+  });
+};
+
+// Crea la versión con sus subcarpetas: Álbum › <versión> y Documentos › <versión>
+const createVersionWithFolders = async (tx, vehicle, data, order) => {
+  const album = await createFolder(tx, data.name, vehicle.albumFolderId, ALBUM_FOLDER.icon);
+  const docs = await createFolder(tx, data.name, vehicle.docsFolderId, DOCS_FOLDER.icon);
+  return tx.vehicleVersion.create({
+    data: {
+      ...data,
+      order,
+      vehicleId: vehicle.id,
+      albumFolderId: album.id,
+      docsFolderId: docs.id,
+    },
+  });
+};
+
+const hasDuplicateNames = (names) => {
+  const lower = names.map((n) => n.toLowerCase());
+  return new Set(lower).size !== lower.length;
+};
+
+// ==========================================
 // 1. GENERAR URL PREFIRMADA (Para subir a R2)
 // ==========================================
 export const getUploadUrl = async (req, res) => {
@@ -209,12 +298,10 @@ export const getCategoryById = async (req, res) => {
             },
           },
         },
-        // ==========================================
-        // NUEVO: Traemos los vehículos de esta carpeta y sus PDFs
-        // ==========================================
         vehicles: {
           include: {
-            documents: true, // Trae los PDFs/Fotos vinculados a este auto
+            documents: true, // vínculo directo (vehículos anteriores)
+            versions: { orderBy: [{ order: "asc" }, { createdAt: "asc" }] },
           },
           orderBy: { createdAt: "desc" },
         },
@@ -224,7 +311,42 @@ export const getCategoryById = async (req, res) => {
     if (!category)
       return res.status(404).json({ error: "Categoría no encontrada" });
 
-    // (El código de los breadcrumbs se queda exactamente igual)
+    // ── Documentos de las carpetas de cada vehículo y de cada versión ──
+    const folderIds = new Set();
+    for (const v of category.vehicles) {
+      [v.albumFolderId, v.docsFolderId].forEach((f) => f && folderIds.add(f));
+      for (const ver of v.versions)
+        [ver.albumFolderId, ver.docsFolderId].forEach((f) => f && folderIds.add(f));
+    }
+
+    const folderDocs = folderIds.size
+      ? await prisma.document.findMany({
+          where: { categoryId: { in: [...folderIds] }, isActive: true },
+          orderBy: { createdAt: "desc" },
+        })
+      : [];
+    const docsByFolder = new Map();
+    for (const doc of folderDocs) {
+      if (!docsByFolder.has(doc.categoryId)) docsByFolder.set(doc.categoryId, []);
+      docsByFolder.get(doc.categoryId).push(doc);
+    }
+    const docsIn = (...ids) => ids.flatMap((fid) => (fid && docsByFolder.get(fid)) || []);
+    const uniqueById = (docs) => [...new Map(docs.map((d) => [d.id, d])).values()];
+
+    const vehicles = category.vehicles.map((v) => ({
+      ...v,
+      // Generales: raíz de Álbum/Documentos + vinculados directamente al vehículo
+      documents: uniqueById([...docsIn(v.albumFolderId, v.docsFolderId), ...v.documents]),
+      versions: v.versions.map((ver) => ({
+        ...ver,
+        documents: docsIn(ver.albumFolderId, ver.docsFolderId),
+      })),
+    }));
+
+    // La carpeta de cada vehículo no se lista como subcarpeta: se entra desde su tarjeta
+    const vehicleFolderIds = new Set(vehicles.map((v) => v.folderId).filter(Boolean));
+    const children = category.children.filter((c) => !vehicleFolderIds.has(c.id));
+
     const breadcrumbs = [];
     let currentParentId = category.parentId;
     while (currentParentId) {
@@ -240,7 +362,7 @@ export const getCategoryById = async (req, res) => {
       }
     }
 
-    res.status(200).json({ ...category, breadcrumbs });
+    res.status(200).json({ ...category, children, vehicles, breadcrumbs });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: "Error al obtener la categoría" });
@@ -306,32 +428,53 @@ export const searchKnowledge = async (req, res) => {
 };
 export const createVehicle = async (req, res) => {
   try {
-    const { name, description, coverUrl, engine, power, traction, torque, categoryId } =
+    const { name, description, coverUrl, engine, power, traction, torque, categoryId, versions } =
       req.body;
 
-    const vehicle = await prisma.vehicle.create({
-      data: {
-        name,
-        description,
-        coverUrl,
-        engine,
-        power,
-        traction,
-        torque,
-        categoryId,
-      },
+    if (!String(name ?? "").trim() || !categoryId)
+      throw httpError(400, "El nombre y la carpeta son obligatorios");
+
+    const versionList = (Array.isArray(versions) ? versions : [])
+      .map(pickVersionData)
+      .filter((v) => v.name);
+    if (hasDuplicateNames(versionList.map((v) => v.name)))
+      throw httpError(400, "Hay versiones con el mismo nombre");
+
+    // Todo o nada: vehículo + carpetas + versiones
+    const vehicle = await prisma.$transaction(async (tx) => {
+      const created = await tx.vehicle.create({
+        data: {
+          name: String(name).trim(),
+          description,
+          coverUrl: cleanText(coverUrl) ?? null,
+          engine,
+          power,
+          traction,
+          torque,
+          categoryId,
+        },
+      });
+      const withFolders = await ensureVehicleFolders(tx, created);
+      for (let i = 0; i < versionList.length; i++) {
+        await createVersionWithFolders(tx, withFolders, versionList[i], i);
+      }
+      return tx.vehicle.findUnique({
+        where: { id: created.id },
+        include: { versions: { orderBy: { order: "asc" } } },
+      });
     });
 
     res.status(201).json(vehicle);
   } catch (error) {
-    console.error("[Knowledge] Error en createVehicle:", error);
-    res.status(500).json({ error: "Error al crear el vehículo" });
+    sendError(res, error, "Error al crear el vehículo");
   }
 };
 
 export const deleteVehicle = async (req, res) => {
   try {
     const { id } = req.params;
+    // Las versiones se borran en cascada. Sus carpetas y archivos se CONSERVAN:
+    // la carpeta del vehículo queda como una carpeta normal.
     await prisma.vehicle.delete({ where: { id } });
     res.status(200).json({ success: true });
   } catch (error) {
@@ -361,30 +504,41 @@ export const updateVehicle = async (req, res) => {
   try {
     const { id } = req.params;
     const { name, engine, power, traction, torque, coverUrl, documentIds } = req.body;
+    const cleanName = name === undefined ? undefined : String(name).trim();
+    if (cleanName === "") throw httpError(400, "El nombre no puede quedar vacío");
 
-    const vehicle = await prisma.vehicle.update({
-      where: { id },
-      data: {
-        name,
-        engine,
-        power,
-        traction,
-        torque,
-        coverUrl,
-        ...(documentIds !== undefined && {
-          documents: {
-            set: [],
-            connect: documentIds.map((docId) => ({ id: docId })),
-          },
-        }),
-      },
-      include: { documents: true },
+    const vehicle = await prisma.$transaction(async (tx) => {
+      const updated = await tx.vehicle.update({
+        where: { id },
+        data: {
+          name: cleanName,
+          engine,
+          power,
+          traction,
+          torque,
+          coverUrl,
+          ...(documentIds !== undefined && {
+            documents: {
+              set: [],
+              connect: documentIds.map((docId) => ({ id: docId })),
+            },
+          }),
+        },
+        include: { documents: true, versions: { orderBy: { order: "asc" } } },
+      });
+      // La carpeta del vehículo se llama igual que él
+      if (cleanName && updated.folderId) {
+        await tx.documentCategory.updateMany({
+          where: { id: updated.folderId },
+          data: { name: cleanName },
+        });
+      }
+      return updated;
     });
 
     res.status(200).json(vehicle);
   } catch (error) {
-    console.error("[Knowledge] Error en updateVehicle:", error);
-    res.status(500).json({ error: "Error al actualizar el vehículo" });
+    sendError(res, error, "Error al actualizar el vehículo");
   }
 };
 
@@ -428,5 +582,90 @@ export const updateDocument = async (req, res) => {
   } catch (error) {
     console.error("[Knowledge] Error en updateDocument:", error);
     res.status(500).json({ error: "Error al actualizar el documento" });
+  }
+};
+
+// ==========================================
+// VERSIONES DE VEHÍCULO
+// ==========================================
+export const createVehicleVersion = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const data = pickVersionData(req.body);
+    if (!data.name) throw httpError(400, "La versión necesita un nombre");
+
+    const version = await prisma.$transaction(async (tx) => {
+      const vehicle = await tx.vehicle.findUnique({
+        where: { id },
+        include: { versions: { select: { name: true } } },
+      });
+      if (!vehicle) throw httpError(404, "Vehículo no encontrado");
+      if (hasDuplicateNames([...vehicle.versions.map((v) => v.name), data.name]))
+        throw httpError(409, `Ya existe una versión llamada “${data.name}”`);
+
+      // Si el vehículo es de antes (sin carpetas), se le crean aquí
+      const withFolders = await ensureVehicleFolders(tx, vehicle);
+      const order = Number.isInteger(req.body.order) ? req.body.order : vehicle.versions.length;
+      return createVersionWithFolders(tx, withFolders, data, order);
+    });
+
+    res.status(201).json(version);
+  } catch (error) {
+    sendError(res, error, "Error al crear la versión");
+  }
+};
+
+export const updateVehicleVersion = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const data = {};
+    if ("name" in req.body) {
+      data.name = String(req.body.name ?? "").trim();
+      if (!data.name) throw httpError(400, "La versión necesita un nombre");
+    }
+    for (const key of VERSION_FIELDS) {
+      if (key in req.body) data[key] = cleanText(req.body[key]) ?? null;
+    }
+    if (Number.isInteger(req.body.order)) data.order = req.body.order;
+
+    const version = await prisma.$transaction(async (tx) => {
+      const current = await tx.vehicleVersion.findUnique({ where: { id } });
+      if (!current) throw httpError(404, "Versión no encontrada");
+
+      if (data.name && data.name !== current.name) {
+        const siblings = await tx.vehicleVersion.findMany({
+          where: { vehicleId: current.vehicleId, NOT: { id } },
+          select: { name: true },
+        });
+        if (hasDuplicateNames([...siblings.map((s) => s.name), data.name]))
+          throw httpError(409, `Ya existe una versión llamada “${data.name}”`);
+
+        // Sus subcarpetas se renombran junto con la versión
+        const folderIds = [current.albumFolderId, current.docsFolderId].filter(Boolean);
+        if (folderIds.length)
+          await tx.documentCategory.updateMany({
+            where: { id: { in: folderIds } },
+            data: { name: data.name },
+          });
+      }
+
+      return tx.vehicleVersion.update({ where: { id }, data });
+    });
+
+    res.status(200).json(version);
+  } catch (error) {
+    sendError(res, error, "Error al actualizar la versión");
+  }
+};
+
+export const deleteVehicleVersion = async (req, res) => {
+  try {
+    const { id } = req.params;
+    // Igual que con el vehículo: sus subcarpetas y archivos se conservan
+    await prisma.vehicleVersion.delete({ where: { id } });
+    res.status(200).json({ success: true });
+  } catch (error) {
+    if (error.code === "P2025") return res.status(404).json({ error: "Versión no encontrada" });
+    sendError(res, error, "Error al eliminar la versión");
   }
 };

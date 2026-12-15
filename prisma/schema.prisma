@@ -714,7 +714,7 @@ model Document {
   categoryId String
   category   DocumentCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   vehicleId  String?
-  vehicle    Vehicle?         @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  vehicle    Vehicle?         @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
   uploaderId String
   uploader   User             @relation("UploadedDocuments", fields: [uploaderId], references: [id], onDelete: SetNull)
 
@@ -727,24 +727,47 @@ model Document {
 
 model Vehicle {
   id          String  @id @default(uuid())
-  name        String // Ej. "Toyota GR Yaris Rally2 2025"
+  name        String
   description String? @db.Text
-  coverUrl    String? @db.Text // La foto espectacular del auto
+  coverUrl    String? @db.Text
 
-  // Especificaciones Técnicas Rápidas (Basadas en tu diseño)
-  engine   String? // Ej. "1.6L Turbo G16E-GTS"
-  power    String? // Ej. "280 HP @ 6,500 rpm"
-  traction String? // Ej. "Integral AWD GR-FOUR"
+  engine   String?
+  power    String?
+  traction String?
   torque   String?
 
-  // Relaciones
-  categoryId String // A qué carpeta pertenece (Ej. "GR Sport")
+  categoryId String
   category   DocumentCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
 
-  documents Document[] // Los PDFs y fotos que le pertenecen a este auto
+  documents Document[]
+
+  // NUEVO: carpetas del vehículo y versiones
+  folderId      String?          @unique // Carpeta › <Vehículo>
+  albumFolderId String?          @unique // <Vehículo> › Álbum de fotos
+  docsFolderId  String?          @unique // <Vehículo> › Documentos
+  versions      VehicleVersion[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([categoryId])
+}
+
+model VehicleVersion {
+  id            String   @id @default(uuid())
+  vehicleId     String
+  vehicle       Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  name          String
+  engine        String?
+  power         String?
+  torque        String?
+  traction      String?
+  coverUrl      String?
+  order         Int      @default(0)
+  albumFolderId String?  @unique // Álbum de fotos › <versión>
+  docsFolderId  String?  @unique // Documentos › <versión>
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([vehicleId])
 }

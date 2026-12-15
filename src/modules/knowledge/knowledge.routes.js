@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getUploadUrl, createDocument, getDocuments, getCategories, getSidebarMenu, createCategory, updateCategory, deleteCategory, getCategoryById, deleteDocument, searchKnowledge, createVehicle, deleteVehicle, getVehiclesByCategory, updateVehicle, getVehicles, updateDocument } from './knowledge.controller.js';
+import { getUploadUrl, createDocument, getDocuments, getCategories, getSidebarMenu, createCategory, updateCategory, deleteCategory, getCategoryById, deleteDocument, searchKnowledge, createVehicle, deleteVehicle, getVehiclesByCategory, updateVehicle, getVehicles, updateDocument, createVehicleVersion, updateVehicleVersion, deleteVehicleVersion } from './knowledge.controller.js';
 import { verifyToken } from '../../shared/auth/auth.middleware.js';
 
 const router = Router();
@@ -21,5 +21,10 @@ router.get('/vehicles/category', getVehiclesByCategory);
 router.put('/vehicles/:id', verifyToken, updateVehicle);
 router.get('/vehicles', getVehicles);
 router.put('/documents/:id', verifyToken, updateDocument);
+
+// Versiones de vehículo
+router.post('/vehicles/:id/versions', verifyToken, createVehicleVersion);
+router.put('/vehicle-versions/:id', verifyToken, updateVehicleVersion);
+router.delete('/vehicle-versions/:id', verifyToken, deleteVehicleVersion);
 
 export default router;
