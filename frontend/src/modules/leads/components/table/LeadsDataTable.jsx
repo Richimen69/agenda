@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { flexRender } from "@tanstack/react-table";
 import { ChevronLeft, ChevronRight, MessageSquareText, Trash2 } from "lucide-react";
 import { getRowClass } from "../../utils/leadsHelpers";
@@ -55,6 +55,9 @@ export const LeadsDataTable = ({ table }) => {
   const columnCount = table.getVisibleLeafColumns().length;
   const pageIndex = table.getState().pagination.pageIndex;
   const pageCount = table.getPageCount() || 1;
+  useEffect(() => {
+    if (pageIndex > 0 && pageIndex >= pageCount) table.setPageIndex(0);
+  }, [pageIndex, pageCount, table]);
   const filteredCount = table.getFilteredRowModel().rows.length;
 
   return (

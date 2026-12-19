@@ -131,12 +131,21 @@ export const AllTable = ({
       <div className="bg-white rounded-xl shadow-[0_2px_10px_-3px_rgba(6,81,237,0.1)] border border-gray-100 overflow-hidden">
         <TableToolbar
           searchPlaceholder="Buscar por nombre, teléfono, interés u origen..."
-          onSearch={(e) => debouncedBackendSearch(e.target.value)}
+          onSearch={(e) => {
+            table.setPageIndex(0);
+            debouncedBackendSearch(e.target.value);
+          }}
           selectedMonth={selectedMonth}
-          onMonthChange={onMonthChange}
+          onMonthChange={(month) => {
+            table.setPageIndex(0);
+            onMonthChange(month);
+          }}
           filterConfig={FILTER_CONFIG}
           columnFilters={columnFilters}
-          setColumnFilters={setColumnFilters}
+          setColumnFilters={(updater) => {
+            table.setPageIndex(0);
+            setColumnFilters(updater);
+          }}
         />
         <LeadsDataTable table={table} />
       </div>
