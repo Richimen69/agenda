@@ -352,19 +352,13 @@ export const getRecoveryLeads = async (req, res) => {
 
 export const deleteLead = async (req, res) => {
   try {
-    const id = parseId(req.params.id);
-    if (!id) {
-      return res
-        .status(400)
-        .json({ success: false, error: "ID de lead inválido" });
-    }
-    await prisma.lead.delete({ where: { id } }); // LeadComment tiene onDelete: Cascade
+    const lead = await loadLeadForUser(req, res);
+    if (!lead) return;
+    await prisma.lead.delete({ where: { id: lead.id } });
     res.json({ success: true, message: "Lead eliminado correctamente" });
   } catch (error) {
     if (isNotFoundError(error)) {
-      return res
-        .status(404)
-        .json({ success: false, error: "Lead no encontrado" });
+      return res.status(404).json({ success: false, error: "Lead no encontrado" });
     }
     console.error("ERROR deleteLead:", error);
     res.status(500).json({ success: false, error: "Error al eliminar el lead" });

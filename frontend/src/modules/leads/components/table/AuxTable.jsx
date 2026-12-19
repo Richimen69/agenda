@@ -32,6 +32,7 @@ export const AuxTable = ({
     updateMultipleCells,
     addComment,
     addLead,
+    removeLead,
     reactivateLead,
     bulkImportLeads,
     importProgress,
@@ -55,13 +56,12 @@ export const AuxTable = ({
     [selectedMonth, onSearch],
   );
 
-  // Sin botón de borrar: el backend solo permite borrar a LEADS_ADMIN (aquí siempre daba 403)
   const columns = useMemo(
     () => [
       ...buildAuxColumns(updateCell, users, updateMultipleCells, AUX_DEPARTMENTS),
-      ...buildActionColumns({ onOpenTimeline: setTimelineLeadId }),
+      ...buildActionColumns({ onOpenTimeline: setTimelineLeadId, onDelete: removeLead }),
     ],
-    [updateCell, updateMultipleCells, users],
+    [updateCell, updateMultipleCells, users, removeLead],
   );
 
   const table = useReactTable({

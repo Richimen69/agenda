@@ -46,7 +46,7 @@ router.get("/kpi/leads-count", canSeeKpis, getLeadsCount);
 
 router.post("/", canWrite, createLead);
 router.put("/:id", canWrite, updateLead);
-router.delete("/:id", adminOnly, deleteLead);
+router.delete("/:id", canWrite, deleteLead);
 router.post("/:id/reactivate", canWrite, reactivateLead);
 router.post("/:leadId/comments", canWrite, addComment);
 
