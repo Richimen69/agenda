@@ -19,45 +19,35 @@ import {
   getInterestResults,
 } from "./kpi.controller.js";
 
+// Ajusta estas listas si otros roles necesitan entrar.
+// Quien no es LEADS_ADMIN solo ve NUEVOS / SEMINUEVOS / DIGITAL (ver utils/leadAccess.js).
+const READ_ROLES = ["LEADS_ADMIN", "LEADS_AUX", "LEADS_RESPONSABLE", "LEADS"];
+const WRITE_ROLES = ["LEADS_ADMIN", "LEADS_AUX"];
+const KPI_ROLES = ["LEADS_ADMIN", "LEADS_AUX", "DIRECCION", "MARKETING"];
+
+const canRead = requireModuleAccess(...READ_ROLES);
+const canWrite = requireModuleAccess(...WRITE_ROLES);
+const canSeeKpis = requireModuleAccess(...KPI_ROLES);
+const adminOnly = requireModuleAccess("LEADS_ADMIN");
+
 const router = Router();
 
-router.get("/", getLeads);
-router.get(
-  "/recovery",
-  requireModuleAccess("LEADS_ADMIN", "LEADS_AUX"),
-  getRecoveryLeads,
-);
-router.get(
-  "/dashboard/interests",
-  requireModuleAccess("LEADS_ADMIN", "LEADS_AUX"),
-  getInterestResults,
-);
-router.post("/", requireModuleAccess("LEADS_ADMIN", "LEADS_AUX"), createLead);
-router.put("/:id", requireModuleAccess("LEADS_ADMIN", "LEADS_AUX"), updateLead);
-router.post(
-  "/:leadId/comments",
-  requireModuleAccess("LEADS_ADMIN", "LEADS_AUX"),
-  addComment,
-);
-router.delete("/:id", requireModuleAccess("LEADS_ADMIN"), deleteLead);
-router.post(
-  "/check-duplicates",
-  requireModuleAccess("LEADS_ADMIN", "LEADS_AUX"),
-  checkDuplicatePhones,
-);
-router.post(
-  "/:id/reactivate",
-  requireModuleAccess("LEADS_ADMIN", "LEADS_AUX"),
-  reactivateLead,
-);
-router.get(
-  "/dashboard/campaigns",
-  requireModuleAccess("LEADS_ADMIN", "LEADS_AUX"),
-  getCampaignResults,
-);
-router.get("/dashboard/recovery", getRecoveryFunnel);
-router.get("/dashboard/digital-funnel", getDigitalFunnel);
-router.get("/kpi/generated-amount", getGeneratedAmount);
-router.get("/kpi/leads-count", getLeadsCount);
+// Rutas fijas antes de las rutas con :id
+router.get("/", canRead, getLeads);
+router.get("/recovery", canWrite, getRecoveryLeads);
+router.post("/check-duplicates", canWrite, checkDuplicatePhones);
+
+router.get("/dashboard/interests", canSeeKpis, getInterestResults);
+router.get("/dashboard/campaigns", canSeeKpis, getCampaignResults);
+router.get("/dashboard/recovery", canSeeKpis, getRecoveryFunnel);
+router.get("/dashboard/digital-funnel", canSeeKpis, getDigitalFunnel);
+router.get("/kpi/generated-amount", canSeeKpis, getGeneratedAmount);
+router.get("/kpi/leads-count", canSeeKpis, getLeadsCount);
+
+router.post("/", canWrite, createLead);
+router.put("/:id", canWrite, updateLead);
+router.delete("/:id", adminOnly, deleteLead);
+router.post("/:id/reactivate", canWrite, reactivateLead);
+router.post("/:leadId/comments", canWrite, addComment);
 
 export default router;

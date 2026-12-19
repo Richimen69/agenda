@@ -404,6 +404,7 @@ model Lead {
   source            String // Ej. "CAMPAÑA PRIUS"
   lastContactSource String?
   isReturning       Boolean         @default(false)
+  lastReturnedAt    DateTime? // Fecha del último reingreso (editable). Se sincroniza con el último comentario SYSTEM_REACTIVATED
   branch            Branch          @default(GUERRERO)
   captureView       CaptureViewType @default(ALL)
   isHighlighted     Boolean         @default(false)
@@ -418,6 +419,7 @@ model Lead {
   @@index([status])
   @@index([needsRecovery])
   @@index([phone])
+  @@index([department, date])
 }
 
 model LeadComment {
@@ -429,6 +431,9 @@ model LeadComment {
 
   author    String // Ej. "Asesor" o "Recuperación"
   createdAt DateTime @default(now())
+
+  @@index([leadId])
+  @@index([type, createdAt])
 }
 
 model ProjectRatio {
