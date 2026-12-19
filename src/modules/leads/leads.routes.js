@@ -33,7 +33,7 @@ const adminOnly = requireModuleAccess("LEADS_ADMIN");
 const router = Router();
 
 // Rutas fijas antes de las rutas con :id
-router.get("/", canRead, getLeads);
+router.get("/", canWrite, getLeads);
 router.get("/recovery", canWrite, getRecoveryLeads);
 router.post("/check-duplicates", canWrite, checkDuplicatePhones);
 
