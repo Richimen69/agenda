@@ -1,4 +1,5 @@
-import { ArrowUpDown, RefreshCcw, Star } from "lucide-react";
+// Columnas de AuxTable (usuarios que no son LEADS_ADMIN)
+import { Star } from "lucide-react";
 import {
   EditableTextCell,
   BadgeSelectCell,
@@ -6,46 +7,25 @@ import {
   EditableSelectCell,
   VentaCell,
   EditableDateCell,
+  ReturningCell,
 } from "./cells/EditableCells";
 import { EstadoBadge } from "./cells/EstadoBadge";
-import { formatDate } from "../../utils/leadsHelpers";
 import { VENTA_AUTO_LOCK_DEPARTMENTS } from "../../utils/leadsHelpers";
-
-const SortableHeader =
-  (label) =>
-  ({ column }) => (
-    <button
-      className="flex items-center gap-1 hover:text-gray-700 cursor-pointer"
-      onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}
-    >
-      {label}
-      <ArrowUpDown className="w-3 h-3 text-gray-400" />
-    </button>
-  );
-
-const CONTACT_METHOD_OPTIONS = [
-  { value: "WHATSAPP", label: "WhatsApp" },
-  { value: "FACEBOOK_MESSENGER", label: "Messenger" },
-  { value: "INSTAGRAM", label: "Instagram" },
-  { value: "FORMULARIO_WEB", label: "Formulario Web" },
-];
-
-const BRANCH_OPTIONS = [
-  { value: "GUERRERO", label: "GUERRERO" },
-  { value: "CHILPANCINGO", label: "CHILPANCINGO" },
-];
-
-const DEPARTMENT_OPTIONS = [
-  { value: "NUEVOS", label: "Nuevos" },
-  { value: "SEMINUEVOS", label: "Seminuevos" },
-  { value: "DIGITAL", label: "Digital" },
-];
-
-const PHASE_OPTIONS = [
-  { value: "R1_POR_CONTACTAR", label: "R1" },
-  { value: "R2_CONTACTADO", label: "R2" },
-  { value: "R3_ASIGNADO", label: "R3" },
-];
+import {
+  CONTACT_METHOD_OPTIONS,
+  BRANCH_OPTIONS,
+  PHASE_OPTIONS,
+  getAsesoresOptions,
+  filterDepartmentOptions,
+} from "../../utils/filterConfigs";
+import {
+  SortableHeader,
+  includesFilter,
+  assignmentFilter,
+  amountFilter,
+  dateSorting,
+  returnDateSorting,
+} from "./columnHelpers";
 
 const checkboxColumn = (accessorKey, label, updateData, getDisabled) => ({
   header: SortableHeader(label),
@@ -59,34 +39,25 @@ const checkboxColumn = (accessorKey, label, updateData, getDisabled) => ({
   ),
 });
 
-export function buildAuxColumns(
-  updateData,
-  onOpenTimeline,
-  users,
-  updateMultiple,
-) {
-  const asesoresOptions = (users || [])
-    .filter((user) => user?.area?.name === "Asesores de ventas")
-    .map((user) => ({ value: user.name, label: user.name }));
+export function buildAuxColumns(updateData, users, updateMultiple, allowedDepartments) {
+  const asesoresOptions = getAsesoresOptions(users);
+  const departmentOptions = filterDepartmentOptions(allowedDepartments);
 
   const isVentaLocked = (lead) =>
-    VENTA_AUTO_LOCK_DEPARTMENTS.includes(lead.department) &&
-    !!lead.amount &&
-    lead.amount > 0;
+    VENTA_AUTO_LOCK_DEPARTMENTS.includes(lead.department) && lead.amount > 0;
 
   return [
     {
       id: "highlight",
       header: () => <span></span>,
       cell: ({ row }) => {
-        const isHighlighted = row.original.isHighlighted;
+        const { id, isHighlighted } = row.original;
         return (
           <button
+            type="button"
             className="flex items-center justify-center px-1 outline-none"
-            onClick={() =>
-              updateData(row.index, "isHighlighted", !isHighlighted)
-            }
-            title={isHighlighted ? "Quitar destacado" : "Destacar lead"}
+            onClick={() => updateData(id, "isHighlighted", !isHighlighted)}
+            title={isHighlighted ? "Quitar de seguimiento" : "Marcar en seguimiento"}
           >
             <Star
               className={`w-4 h-4 cursor-pointer transition-colors ${
@@ -102,6 +73,7 @@ export function buildAuxColumns(
     {
       header: SortableHeader("Fecha"),
       accessorKey: "date",
+      sortingFn: dateSorting,
       cell: (props) => <EditableDateCell {...props} updateData={updateData} />,
     },
     {
@@ -112,7 +84,7 @@ export function buildAuxColumns(
     {
       header: SortableHeader("Cliente"),
       accessorKey: "fullName",
-      cell: (props) => <EditableTextCell {...props} updateData={updateData} />,
+      cell: (props) => <EditableTextCell {...props} updateData={updateData} required />,
     },
     {
       header: SortableHeader("Interés"),
@@ -122,147 +94,69 @@ export function buildAuxColumns(
     {
       header: SortableHeader("Medio de Contacto"),
       accessorKey: "contactMethod",
+      filterFn: includesFilter,
       cell: (props) => (
-        <BadgeSelectCell
-          {...props}
-          updateData={updateData}
-          options={CONTACT_METHOD_OPTIONS}
-        />
+        <BadgeSelectCell {...props} updateData={updateData} options={CONTACT_METHOD_OPTIONS} />
       ),
     },
     {
       header: SortableHeader("Asesor"),
       accessorKey: "assignment",
-      filterFn: (row, columnId, filterValues) => {
-        if (!filterValues || filterValues.length === 0) return true;
-        const cellValue = row.getValue(columnId);
-        if (filterValues.includes(cellValue)) return true;
-        if (
-          filterValues.includes("NOT_NULL") &&
-          cellValue !== null &&
-          cellValue !== undefined &&
-          cellValue !== ""
-        ) {
-          return true;
-        }
-        if (
-          filterValues.includes("IS_NULL") &&
-          (cellValue === null || cellValue === undefined || cellValue === "")
-        ) {
-          return true;
-        }
-        return false;
-      },
+      filterFn: assignmentFilter,
       cell: (props) => (
-        <BadgeSelectCell
-          {...props}
-          updateData={updateData}
-          options={asesoresOptions}
-        />
+        <BadgeSelectCell {...props} updateData={updateData} options={asesoresOptions} />
       ),
     },
     {
       header: SortableHeader("Sucursal"),
       accessorKey: "branch",
+      filterFn: includesFilter,
       cell: (props) => (
-        <BadgeSelectCell
-          {...props}
-          updateData={updateData}
-          options={BRANCH_OPTIONS}
-        />
+        <BadgeSelectCell {...props} updateData={updateData} options={BRANCH_OPTIONS} />
       ),
     },
     {
       header: SortableHeader("Origen"),
       accessorKey: "source",
-
-      cell: (props) => <EditableTextCell {...props} updateData={updateData} />,
+      cell: (props) => <EditableTextCell {...props} updateData={updateData} required />,
     },
     {
       header: SortableHeader("Área"),
       accessorKey: "department",
-      filterFn: (row, columnId, filterValues) => {
-        if (!filterValues.length) return true;
-        return filterValues.includes(row.getValue(columnId));
-      },
+      filterFn: includesFilter,
       cell: (props) => (
-        <BadgeSelectCell
-          {...props}
-          updateData={updateData}
-          options={DEPARTMENT_OPTIONS}
-        />
+        <BadgeSelectCell {...props} updateData={updateData} options={departmentOptions} />
       ),
     },
     {
-      header: () => <span>Estado</span>,
+      header: SortableHeader("Estado"),
       id: "estadoDerivado",
-      filterFn: (row, columnId, filterValues) => {
-        if (!filterValues.length) return true;
-        return filterValues.includes(row.getValue(columnId));
-      },
+      accessorFn: (lead) => (lead.assignment ? "ASIGNADO" : "NO_ASIGNADO"),
       cell: (props) => <EstadoBadge {...props} />,
     },
     {
+      header: SortableHeader("Reingreso"),
       accessorKey: "isReturning",
-      header: "Reingreso",
-      filterFn: (row, columnId, filterValues) => {
-        return filterValues.includes(row.getValue(columnId));
-      },
-      cell: ({ row }) => {
-        const isReturning = row.getValue("isReturning");
-        if (!isReturning) return null;
-        return (
-          <span className="flex items-center gap-1.5 text-brand px-2.5 py-1 rounded-md text-xs font-semibold w-max">
-            <RefreshCcw className="w-3.5 h-3.5" />
-            Reingreso
-          </span>
-        );
-      },
+      filterFn: includesFilter,
+      sortingFn: returnDateSorting,
+      cell: (props) => <ReturningCell {...props} updateData={updateData} />,
     },
     checkboxColumn("hasAppointment", "Cita", updateData, isVentaLocked),
     checkboxColumn("showedUp", "Show", updateData, isVentaLocked),
     {
       header: SortableHeader("Fase"),
       accessorKey: "contactState",
-      filterFn: (row, columnId, filterValues) => {
-        return filterValues.includes(row.getValue(columnId));
-      },
+      filterFn: includesFilter,
       cell: (props) => (
-        <EditableSelectCell
-          {...props}
-          updateData={updateData}
-          options={PHASE_OPTIONS}
-        />
+        <EditableSelectCell {...props} updateData={updateData} options={PHASE_OPTIONS} />
       ),
     },
     {
       header: SortableHeader("Monto Generado"),
       accessorKey: "amount",
-      filterFn: (row, columnId, filterValues) => {
-        if (!filterValues.length) return true;
-
-        const amount = row.getValue(columnId);
-        const hasAmount = amount != null && amount > 0;
-
-        // Evaluamos según lo que haya seleccionado el usuario en el menú
-        const matchesConVenta =
-          filterValues.includes("has_amount") && hasAmount;
-        const matchesSinVenta =
-          filterValues.includes("no_amount") && !hasAmount;
-
-        return matchesConVenta || matchesSinVenta;
-      },
+      filterFn: amountFilter,
       cell: (props) => (
-        <div className="flex items-center w-24">
-          <span className="text-gray-500 mr-1">$</span>
-          <VentaCell
-            {...props}
-            updateData={updateData}
-            type="number"
-            placeholder="0.00"
-            updateMultiple={updateMultiple}
-          />
-        </div>
+        <VentaCell {...props} updateData={updateData} updateMultiple={updateMultiple} />
       ),
     },
   ];

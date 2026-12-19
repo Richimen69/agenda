@@ -1,11 +1,19 @@
-import * as XLSX from "xlsx"; // si ya lo tienes importado en otro lado, quita esta línea
+// Normaliza texto libre de Excel: mayúsculas, sin acentos, espacios simples, "_" como espacio
+const normalizeKey = (value) =>
+  String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/_/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toUpperCase();
 
-// --- DEPARTMENT ---
-// Excel (AREA) -> Prisma enum Department
 const DEPARTMENT_MAP = {
   NUEVOS: "NUEVOS",
   SEMINUEVOS: "SEMINUEVOS",
+  SERVICIO: "SERVICIO",
   "CITAS DE SERVICIO": "SERVICIO",
+  "CITAS SERVICIO": "SERVICIO",
   OPERADOR: "OPERADOR",
   REFACCIONES: "REFACCIONES",
   DIGITAL: "DIGITAL",
@@ -14,68 +22,63 @@ const DEPARTMENT_MAP = {
 const CONTACT_METHOD_MAP = {
   WHATSAPP: "WHATSAPP",
   LLAMADA: "LLAMADA",
+  TELEFONO: "LLAMADA",
   "FACEBOOK MESSENGER": "FACEBOOK_MESSENGER",
   MESSENGER: "FACEBOOK_MESSENGER",
+  FACEBOOK: "FACEBOOK_MESSENGER",
   INSTAGRAM: "INSTAGRAM",
   "FORMULARIO WEB": "FORMULARIO_WEB",
+  FORMULARIO: "FORMULARIO_WEB",
+  WEB: "FORMULARIO_WEB",
 };
 
-// --- BRANCH ---
 const BRANCH_MAP = {
   GUERRERO: "GUERRERO",
+  ACAPULCO: "GUERRERO",
   CHILPANCINGO: "CHILPANCINGO",
-  "TOYOTA DIGITAL": "DIGITAL", // <- no coinciden textualmente
+  "TOYOTA DIGITAL": "DIGITAL",
   DIGITAL: "DIGITAL",
 };
 
 const STATUS_MAP = {
   NUEVO: "NUEVO",
+  ASIGNADO: "ASIGNADO", // existe en el enum LeadStatus; antes se convertía a NUEVO
   ATENDIDO: "ATENDIDO",
   AGENDADO: "AGENDADO",
   PERDIDO: "PERDIDO",
-  ASIGNADO: "NUEVO", // decisión por defecto, ver nota abajo
 };
+
 const FASE_MAP = {
-  R1_POR_CONTACTAR: "R1_POR_CONTACTAR",
-  R2_CONTACTADO: "R2_CONTACTADO",
-  R3_ASIGNADO: "R3_ASIGNADO",
+  "R1 POR CONTACTAR": "R1_POR_CONTACTAR",
+  R1: "R1_POR_CONTACTAR",
+  "R2 CONTACTADO": "R2_CONTACTADO",
+  R2: "R2_CONTACTADO",
+  "R3 ASIGNADO": "R3_ASIGNADO",
+  R3: "R3_ASIGNADO",
 };
 
 /**
  * Normaliza un valor libre contra un diccionario de enum.
- * Devuelve { value, wasUnmapped, original } para poder marcar advertencias.
+ * - Vacío -> value undefined (no se manda; la BD usa su default) y sin advertencia.
+ * - No reconocido -> fallback + wasUnmapped (genera advertencia en la revisión).
  */
 function mapToEnum(rawValue, map, fallback) {
-  const key = String(rawValue ?? "")
-    .trim()
-    .toUpperCase();
-  if (map[key]) {
-    return { value: map[key], wasUnmapped: false, original: rawValue };
-  }
+  const key = normalizeKey(rawValue);
+  if (!key) return { value: undefined, wasUnmapped: false, original: rawValue };
+  if (map[key]) return { value: map[key], wasUnmapped: false, original: rawValue };
   return { value: fallback, wasUnmapped: true, original: rawValue };
 }
 
-export function normalizeDepartment(value) {
-  return mapToEnum(value, DEPARTMENT_MAP, "NUEVOS");
-}
-
-export function normalizeBranch(value) {
-  return mapToEnum(value, BRANCH_MAP, "GUERRERO");
-}
-
-export function normalizeStatus(value) {
-  return mapToEnum(value, STATUS_MAP, "NUEVO");
-}
-
-export function normalizeFase(value) {
-  const result = mapToEnum(value, FASE_MAP, null);
-  
-  return result?.value || null; 
-}
+export const normalizeDepartment = (v) => mapToEnum(v, DEPARTMENT_MAP, "NUEVOS");
+export const normalizeBranch = (v) => mapToEnum(v, BRANCH_MAP, "GUERRERO");
+export const normalizeStatus = (v) => mapToEnum(v, STATUS_MAP, "NUEVO");
+export const normalizeContactMethod = (v) =>
+  mapToEnum(v, CONTACT_METHOD_MAP, "WHATSAPP");
+// Fase desconocida se deja vacía en lugar de inventar una
+export const normalizeFase = (v) => mapToEnum(v, FASE_MAP, undefined);
 
 /**
- * "NA" es un valor real en tu columna ASIGNACIÓN que significa "sin asignar",
- * no un nombre. Lo convertimos a null en vez de guardarlo literal.
+ * "NA" en ASIGNACIÓN significa "sin asignar": se convierte a null.
  */
 export function normalizeAssignment(value) {
   const v = String(value ?? "").trim();
@@ -83,37 +86,20 @@ export function normalizeAssignment(value) {
 }
 
 /**
- * firstContactTime llega como string ("6") pero el schema pide Float.
+ * "$1,500.00" -> 1500 ; vacío -> null
  */
 export function normalizeFloat(value) {
   if (value === "" || value === null || value === undefined) return null;
-
-  // Limpia símbolos de moneda, espacios y comas de miles: "$1,500.00" -> "1500.00"
   const cleaned = String(value).replace(/[$,\s]/g, "");
-
+  if (cleaned === "") return null;
   const num = Number(cleaned);
-  return isNaN(num) ? null : num;
+  return Number.isNaN(num) ? null : num;
 }
 
 /**
- * source es requerido (String, sin "?") en el schema. Si viene vacío,
- * no podemos mandar "" silenciosamente sin que el usuario lo sepa.
+ * source es obligatorio en el schema. Si viene vacío se marca explícitamente.
  */
 export function normalizeSource(value) {
   const v = String(value ?? "").trim();
   return v === "" ? "SIN ORIGEN" : v;
-}
-
-export function normalizeContactMethod(value) {
-  const key = String(value ?? "")
-    .trim()
-    .toUpperCase();
-  if (CONTACT_METHOD_MAP[key]) {
-    return {
-      value: CONTACT_METHOD_MAP[key],
-      wasUnmapped: false,
-      original: value,
-    };
-  }
-  return { value: "WHATSAPP", wasUnmapped: true, original: value };
 }

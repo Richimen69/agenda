@@ -1,7 +1,61 @@
 import React, { useState, useEffect } from "react";
-import { getBadgeColor } from "../../../utils/leadsHelpers";
-import { ChevronDown } from "lucide-react";
-import { VENTA_AUTO_LOCK_DEPARTMENTS } from "../../../utils/leadsHelpers";
+import { ChevronDown, RefreshCcw } from "lucide-react";
+import {
+  getBadgeColor,
+  VENTA_AUTO_LOCK_DEPARTMENTS,
+  toInputDate,
+  fromInputDate,
+  todayInputDate,
+} from "../../../utils/leadsHelpers";
+
+// Todas las celdas llaman updateData(leadId, campo, valor): se usa el id, no el índice de fila.
+
+const NAV_KEYS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"];
+
+/** Navegación tipo hoja de cálculo entre celdas editables */
+export const handleCellNavigation = (e) => {
+  const { key, target } = e;
+  if (!NAV_KEYS.includes(key)) return;
+
+  // En fechas las flechas cambian día/mes/año: solo Enter navega
+  if (target.type === "date" && key !== "Enter") return;
+
+  // Con cursor de texto, izquierda/derecha solo salen de la celda en los extremos.
+  // En type="number" selectionStart es null: ahí las flechas siempre navegan.
+  if (typeof target.selectionStart === "number") {
+    if (key === "ArrowLeft" && target.selectionStart > 0) return;
+    if (key === "ArrowRight" && target.selectionEnd < target.value.length) return;
+  }
+
+  const td = target.closest("td");
+  const tr = td?.closest("tr");
+  if (!td || !tr) return;
+  const cellIndex = Array.from(tr.children).indexOf(td);
+
+  let targetCell = null;
+  if (key === "ArrowDown" || key === "Enter") {
+    targetCell = tr.nextElementSibling?.children[cellIndex];
+  } else if (key === "ArrowUp") {
+    targetCell = tr.previousElementSibling?.children[cellIndex];
+  } else if (key === "ArrowRight") {
+    targetCell = td.nextElementSibling;
+  } else if (key === "ArrowLeft") {
+    targetCell = td.previousElementSibling;
+  }
+  e.preventDefault();
+
+  const nextInput = targetCell?.querySelector(
+    "input:not([disabled]), select:not([disabled])",
+  );
+  if (nextInput) {
+    nextInput.focus();
+    if (nextInput.type === "text" || nextInput.type === "number") nextInput.select();
+  } else if (key === "Enter") {
+    target.blur(); // Enter en la última fila guarda
+  }
+};
+
+// ------------------------------------------------------------------ texto / número
 
 export const EditableTextCell = ({
   getValue,
@@ -10,21 +64,42 @@ export const EditableTextCell = ({
   updateData,
   type = "text",
   placeholder = "-",
+  required = false,
 }) => {
   const initialValue = getValue();
   const [value, setValue] = useState(initialValue ?? "");
+
   useEffect(() => {
     setValue(initialValue ?? "");
   }, [initialValue]);
 
   const onBlur = () => {
-    let valueToSave = value;
+    const trimmed = typeof value === "string" ? value.trim() : value;
+
+    let next;
     if (type === "number") {
-      valueToSave = value === "" ? null : Number(value);
+      next = trimmed === "" ? null : Number(trimmed);
+      if (Number.isNaN(next)) {
+        setValue(initialValue ?? "");
+        return;
+      }
+    } else {
+      next = trimmed === "" ? null : trimmed;
     }
-    if (valueToSave !== initialValue) {
-      updateData(row.index, column.id, valueToSave);
+
+    if (required && next === null) {
+      setValue(initialValue ?? ""); // campo obligatorio: no se permite vaciar
+      return;
     }
+
+    // Vacío vs null no cuenta como cambio (antes cada blur en una celda vacía mandaba un PUT)
+    const same =
+      type === "number"
+        ? next === (initialValue ?? null)
+        : String(next ?? "") === String(initialValue ?? "");
+    if (same) return;
+
+    updateData(row.original.id, column.id, next);
   };
 
   return (
@@ -40,66 +115,9 @@ export const EditableTextCell = ({
   );
 };
 
-const handleCellNavigation = (e) => {
-  const { key, target } = e;
+// ------------------------------------------------------------------ venta
 
-  if (
-    !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"].includes(key)
-  ) {
-    return;
-  }
-
-  // Si el usuario está escribiendo y presiona izquierda/derecha,
-  // solo cambiamos de celda si el cursor está al inicio o al final del texto.
-  if (key === "ArrowLeft" && target.selectionStart > 0) return;
-  if (key === "ArrowRight" && target.selectionEnd < target.value.length) return;
-
-  const td = target.closest("td");
-  if (!td) return;
-
-  const tr = td.closest("tr");
-  const cellIndex = Array.from(tr.children).indexOf(td);
-
-  let targetCell = null;
-
-  if (key === "ArrowDown" || key === "Enter") {
-    e.preventDefault(); // Evitamos que la pantalla haga scroll con las flechas
-    const nextRow = tr.nextElementSibling;
-    if (nextRow) targetCell = nextRow.children[cellIndex];
-  } else if (key === "ArrowUp") {
-    e.preventDefault();
-    const prevRow = tr.previousElementSibling;
-    if (prevRow) targetCell = prevRow.children[cellIndex];
-  } else if (key === "ArrowRight") {
-    e.preventDefault();
-    targetCell = td.nextElementSibling;
-  } else if (key === "ArrowLeft") {
-    e.preventDefault();
-    targetCell = td.previousElementSibling;
-  }
-
-  // Si encontramos una celda destino, buscamos su input/select y lo enfocamos
-  if (targetCell) {
-    const nextInput = targetCell.querySelector(
-      "input:not([disabled]), select:not([disabled])",
-    );
-    if (nextInput) {
-      nextInput.focus();
-      // Si es un input de texto, seleccionamos todo el texto para escribir rápido
-      if (nextInput.type === "text" || nextInput.type === "number") {
-        nextInput.select();
-      }
-    }
-  }
-};
-
-export const VentaCell = ({
-  row,
-  column,
-  updateData,
-  updateMultiple,
-  getValue,
-}) => {
+export const VentaCell = ({ row, column, updateData, updateMultiple, getValue }) => {
   const initialValue = getValue();
   const [value, setValue] = useState(initialValue ?? "");
 
@@ -107,53 +125,47 @@ export const VentaCell = ({
     setValue(initialValue ?? "");
   }, [initialValue]);
 
+  const leadId = row.original.id;
   const isVenta = !!initialValue && initialValue > 0;
-  const department = row.original.department;
-  const appliesAutoLock = VENTA_AUTO_LOCK_DEPARTMENTS.includes(department);
+  const appliesAutoLock = VENTA_AUTO_LOCK_DEPARTMENTS.includes(row.original.department);
 
   const onBlur = () => {
     const valueToSave = value === "" ? null : Number(value);
-    if (valueToSave === initialValue) return;
+    if (Number.isNaN(valueToSave)) {
+      setValue(initialValue ?? "");
+      return;
+    }
+    if (valueToSave === (initialValue ?? null)) return;
 
     const nowIsVenta = !!valueToSave && valueToSave > 0;
 
-    if (appliesAutoLock) {
-      if (nowIsVenta) {
-        // Se registró un monto -> marca y bloquea Cita/Show
-        updateMultiple(row.index, {
-          amount: valueToSave,
-          hasAppointment: true,
-          showedUp: true,
-        });
-        return;
-      }
-      if (!nowIsVenta && isVenta) {
-        // Se borró el monto -> desbloquea y regresa Cita/Show a false
-        updateMultiple(row.index, {
-          amount: valueToSave,
-          hasAppointment: false,
-          showedUp: false,
-        });
-        return;
-      }
+    if (appliesAutoLock && nowIsVenta) {
+      // Se registró un monto -> marca y bloquea Cita/Show
+      updateMultiple(leadId, { amount: valueToSave, hasAppointment: true, showedUp: true });
+      return;
     }
-
-    updateData(row.index, column.id, valueToSave);
+    if (appliesAutoLock && !nowIsVenta && isVenta) {
+      // Se borró el monto -> desbloquea y regresa Cita/Show a false
+      updateMultiple(leadId, { amount: valueToSave, hasAppointment: false, showedUp: false });
+      return;
+    }
+    updateData(leadId, column.id, valueToSave);
   };
 
   return (
     <div className="flex items-center gap-2">
       <span
         className={`text-[11px] font-medium px-2 py-0.5 rounded-md ${
-          isVenta ? "bg-green-50 text-green-600" : "bg-gray-100 text-gray-400"
+          isVenta ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-400"
         }`}
       >
         {isVenta ? "Venta" : "-"}
       </span>
-      <div className="flex items-center w-20">
+      <div className="flex items-center w-24">
         <span className="text-gray-400 text-xs mr-0.5">$</span>
         <input
           type="number"
+          min="0"
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onBlur={onBlur}
@@ -166,57 +178,52 @@ export const VentaCell = ({
   );
 };
 
-export const EditableSelectCell = ({
-  getValue,
-  row,
-  column,
-  updateData,
-  options,
-}) => (
-  <div className="relative w-full group flex items-center">
-    <select
-      value={getValue() || ""}
-      onChange={(e) => updateData(row.index, column.id, e.target.value)}
-      className="w-full bg-transparent text-[13px] text-gray-700 py-1 pl-1 pr-6 border-b border-transparent focus:border-brand focus:outline-none transition-colors cursor-pointer appearance-none z-10"
-    >
-      <option value="" disabled>
-        Seleccione...
-      </option>
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
+// ------------------------------------------------------------------ selects
 
-    {/* Icono de flecha personalizado */}
-    <div className="absolute right-0 pointer-events-none flex items-center pr-1">
-      <ChevronDown className="w-3.5 h-3.5 text-gray-400 group-hover:text-brand transition-colors" />
-    </div>
-  </div>
-);
+/** Si el valor guardado no está en las opciones, se muestra igual (antes salía "Seleccione...") */
+const withCurrentValue = (options, value) =>
+  value && !options.some((o) => o.value === value)
+    ? [...options, { value, label: value }]
+    : options;
 
-export const BadgeSelectCell = ({
-  getValue,
-  row,
-  column,
-  updateData,
-  options,
-}) => {
+export const EditableSelectCell = ({ getValue, row, column, updateData, options }) => {
   const value = getValue() || "";
   return (
-    <div
-      className={`inline-flex cursor-pointer rounded-md px-2 py-1 ${getBadgeColor(value)}`}
-    >
+    <div className="relative w-full group flex items-center">
       <select
         value={value}
-        onChange={(e) => updateData(row.index, column.id, e.target.value)}
+        onChange={(e) => updateData(row.original.id, column.id, e.target.value || null)}
+        className="w-full bg-transparent text-[13px] text-gray-700 py-1 pl-1 pr-6 border-b border-transparent focus:border-brand focus:outline-none transition-colors cursor-pointer appearance-none z-10"
+      >
+        <option value="" disabled>
+          Seleccione...
+        </option>
+        {withCurrentValue(options, value).map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+      <div className="absolute right-0 pointer-events-none flex items-center pr-1">
+        <ChevronDown className="w-3.5 h-3.5 text-gray-400 group-hover:text-brand transition-colors" />
+      </div>
+    </div>
+  );
+};
+
+export const BadgeSelectCell = ({ getValue, row, column, updateData, options }) => {
+  const value = getValue() || "";
+  return (
+    <div className={`inline-flex cursor-pointer rounded-md px-2 py-1 ${getBadgeColor(value)}`}>
+      <select
+        value={value}
+        onChange={(e) => updateData(row.original.id, column.id, e.target.value || null)}
         className="bg-transparent text-[12px] font-medium focus:outline-none cursor-pointer appearance-none outline-none"
       >
         <option value="" disabled>
           Seleccione...
         </option>
-        {options.map((opt) => (
+        {withCurrentValue(options, value).map((opt) => (
           <option key={opt.value} value={opt.value}>
             {opt.label}
           </option>
@@ -226,25 +233,15 @@ export const BadgeSelectCell = ({
   );
 };
 
-export const CheckboxCell = ({
-  getValue,
-  row,
-  column,
-  updateData,
-  disabled = false,
-}) => (
+export const CheckboxCell = ({ getValue, row, column, updateData, disabled = false }) => (
   <div className="flex justify-center">
     <input
       type="checkbox"
       checked={getValue() || false}
       disabled={disabled}
       onKeyDown={handleCellNavigation}
-      onChange={(e) => updateData(row.index, column.id, e.target.checked)}
-      title={
-        disabled
-          ? "Se bloqueó automáticamente al registrar el Monto de venta"
-          : undefined
-      }
+      onChange={(e) => updateData(row.original.id, column.id, e.target.checked)}
+      title={disabled ? "Se bloqueó automáticamente al registrar el Monto de venta" : undefined}
       className={`w-4 h-4 rounded focus:ring-brand ${
         disabled
           ? "opacity-50 cursor-not-allowed bg-gray-200 border-gray-300"
@@ -254,50 +251,67 @@ export const CheckboxCell = ({
   </div>
 );
 
-export const EditableDateCell = ({
-  getValue,
-  row,
-  column,
-  updateData,
-}) => {
-  const initialValue = getValue();
+// ------------------------------------------------------------------ fechas
 
-  // Función para convertir la fecha del backend a YYYY-MM-DD para el input HTML
-  const formatDateForInput = (dateString) => {
-    if (!dateString) return "";
-    const date = new Date(dateString);
-    if (isNaN(date.getTime())) return "";
-    
-    // Usamos métodos locales para evitar que la zona horaria cambie el día
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  };
-
-  const [value, setValue] = useState(formatDateForInput(initialValue));
+/** Input de fecha que guarda al salir; no permite fechas futuras ni dejarla vacía */
+export const DateInput = ({ value, onSave, disabled = false, className = "", title }) => {
+  const initial = toInputDate(value);
+  const [draft, setDraft] = useState(initial);
 
   useEffect(() => {
-    setValue(formatDateForInput(initialValue));
-  }, [initialValue]);
+    setDraft(initial);
+  }, [initial]);
 
-  const onBlur = () => {
-    if (value !== formatDateForInput(initialValue)) {
-      // Le agregamos un mediodía (T12:00:00) falso para evitar desfases de zona horaria 
-      // al guardarlo de vuelta en la base de datos
-      const valueToSave = value ? new Date(`${value}T12:00:00`).toISOString() : null;
-      updateData(row.index, column.id, valueToSave);
+  const commit = () => {
+    if (draft === initial) return;
+    if (!draft) {
+      setDraft(initial);
+      return;
     }
+    onSave(fromInputDate(draft));
   };
 
   return (
     <input
       type="date"
-      value={value}
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={onBlur}
-      // onKeyDown={handleCellNavigation} // 👈 Descomenta esto si ya implementaste la navegación con flechas
-      className="w-full bg-transparent text-[13px] text-gray-700 py-1 px-1 border-b border-transparent focus:border-brand focus:outline-none transition-colors cursor-pointer"
+      value={draft}
+      max={todayInputDate()}
+      disabled={disabled}
+      title={title}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={handleCellNavigation}
+      className={`bg-transparent text-[13px] text-gray-700 py-1 px-1 border-b border-transparent focus:border-brand focus:outline-none transition-colors cursor-pointer disabled:cursor-not-allowed ${className}`}
     />
+  );
+};
+
+export const EditableDateCell = ({ getValue, row, column, updateData }) => (
+  <DateInput
+    value={getValue()}
+    onSave={(iso) => updateData(row.original.id, column.id, iso)}
+    className="w-[125px]"
+    title="Fecha del lead"
+  />
+);
+
+/**
+ * Reingreso: ícono + fecha del último reingreso editable.
+ * Al cambiarla, el backend mueve también el registro de reingreso de la bitácora,
+ * así el lead aparece en el mes correcto (filtro de mes y KPIs).
+ */
+export const ReturningCell = ({ row, updateData }) => {
+  const { id, isReturning, lastReturnedAt } = row.original;
+  if (!isReturning) return null;
+  return (
+    <div className="flex items-center gap-1.5">
+      <RefreshCcw className="w-3.5 h-3.5 text-brand shrink-0" aria-label="Reingreso" />
+      <DateInput
+        value={lastReturnedAt}
+        onSave={(iso) => updateData(id, "lastReturnedAt", iso)}
+        className="w-[125px]"
+        title="Fecha del último reingreso"
+      />
+    </div>
   );
 };

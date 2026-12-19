@@ -1,219 +1,295 @@
-import React, { useState } from "react";
-import { X, ArrowRightCircle } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { X, ArrowRightCircle, Loader2, RefreshCcw } from "lucide-react";
 import { checkDuplicatePhones } from "../../services/leads.api";
-const getHoyString = () => {
-  const hoy = new Date();
-  const year = hoy.getFullYear();
-  const month = String(hoy.getMonth() + 1).padStart(2, "0"); // Los meses en JS empiezan en 0
-  const day = String(hoy.getDate()).padStart(2, "0");
+import { normalizePhone } from "../../utils/importHelpers";
+import {
+  todayInputDate,
+  fromInputDate,
+  formatDate,
+} from "../../utils/leadsHelpers";
+import { filterDepartmentOptions } from "../../utils/filterConfigs";
 
-  return `${year}-${month}-${day}`;
-};
-const initialForm = {
+const emptyForm = () => ({
   fullName: "",
   phone: "",
   source: "",
   department: "NUEVOS",
   interest: "",
-  date: getHoyString(),
-};
+  date: todayInputDate(),
+});
 
+const inputClass =
+  "w-full border border-gray-200 rounded-md px-3 py-2 text-sm mt-1 focus:outline-none focus:border-brand disabled:bg-gray-50 disabled:text-gray-500";
+
+const Field = ({ label, required, children, hint }) => (
+  <div>
+    <label className="text-xs font-medium text-gray-500">
+      {label} {required && <span className="text-red-500">*</span>}
+    </label>
+    {children}
+    {hint && <p className="text-[11px] text-gray-400 mt-1">{hint}</p>}
+  </div>
+);
+
+/**
+ * Alta de lead. Si el teléfono ya existe, el mismo formulario se convierte en
+ * "Registrar reingreso" con fecha editable (puede ser de un mes anterior).
+ *
+ * onCreate(form) -> { ok, duplicate? }   onReactivate(id, payload) -> boolean
+ */
 export const CreateLeadModal = ({
   isOpen,
   onClose,
   onCreate,
   onReactivate,
   creating,
+  allowedDepartments,
 }) => {
-  const [form, setForm] = useState(initialForm);
+  const [form, setForm] = useState(emptyForm);
   const [error, setError] = useState("");
-  const [duplicateWarning, setDuplicateWarning] = useState(null);
+  const [duplicate, setDuplicate] = useState(null);
+  const [checkedPhone, setCheckedPhone] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const latestPhoneRef = useRef("");
 
-  const handlePhoneBlur = async () => {
-    const cleanPhone = form.phone.replace(/\D/g, "");
-    if (cleanPhone.length < 10) return;
+  const departmentOptions = filterDepartmentOptions(allowedDepartments);
 
-    try {
-      const response = await checkDuplicatePhones([cleanPhone]);
-      const match = response.data?.[cleanPhone];
-      // Ya NO filtramos por isRecent: cualquier match existente significa
-      // "este cliente ya existe", sin importar si fue hace 5 días o 5 meses.
-      setDuplicateWarning(match || null);
-    } catch (error) {
-      console.error("No se pudo verificar duplicados:", error);
-      setDuplicateWarning(null);
+  // Formulario limpio (y fecha de hoy) cada vez que se abre
+  useEffect(() => {
+    if (isOpen) {
+      setForm(emptyForm());
+      setError("");
+      setDuplicate(null);
+      setCheckedPhone(null);
+      setChecking(false);
+      latestPhoneRef.current = "";
     }
-  };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const reset = () => {
-    setForm({
-      ...initialForm,
-      date: getHoyString(),
-    });
-    setError("");
-    setDuplicateWarning(null);
+  const set = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
+
+  /**
+   * Verifica el teléfono. Ignora respuestas viejas si el usuario ya cambió el número.
+   * Devuelve el match, null si no existe, o undefined si falló / quedó obsoleta.
+   */
+  const runDuplicateCheck = async (phone) => {
+    latestPhoneRef.current = phone;
+    setChecking(true);
+    try {
+      const response = await checkDuplicatePhones([phone]);
+      if (latestPhoneRef.current !== phone) return undefined;
+      const match = response?.data?.[phone] || null;
+      setDuplicate(match);
+      setCheckedPhone(phone);
+      return match;
+    } catch (err) {
+      console.error("No se pudo verificar duplicados:", err);
+      return undefined;
+    } finally {
+      if (latestPhoneRef.current === phone) setChecking(false);
+    }
+  };
+
+  const handlePhoneChange = (e) => {
+    setForm((f) => ({ ...f, phone: e.target.value }));
+    setDuplicate(null);
+    setCheckedPhone(null);
+    setChecking(false);
+    latestPhoneRef.current = "";
+  };
+
+  const handlePhoneBlur = () => {
+    const phone = normalizePhone(form.phone);
+    if (phone.length === 10 && phone !== checkedPhone) runDuplicateCheck(phone);
   };
 
   const handleClose = () => {
-    reset();
+    if (creating) return;
     onClose();
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (creating || checking) return;
 
-    // En modo reingreso, el nombre viene del lead existente, no de form.fullName
-    if (!duplicateWarning && !form.fullName.trim()) {
-      setError("El nombre es obligatorio");
+    const phone = normalizePhone(form.phone);
+    if (phone.length !== 10) {
+      setError("El teléfono debe tener 10 dígitos");
       return;
     }
 
-    const cleanPhone = form.phone.replace(/\D/g, "");
-    if (cleanPhone.length < 10) {
-      setError("El teléfono debe tener 10 dígitos");
+    // Si el número no se ha verificado (ej. clic directo en el botón), se verifica primero.
+    let match = duplicate;
+    if (checkedPhone !== phone) {
+      match = await runDuplicateCheck(phone);
+      if (match === undefined) {
+        setError("No se pudo verificar si el teléfono ya existe. Intenta de nuevo.");
+        return;
+      }
+      if (match) {
+        setError(""); // el modal cambia a modo reingreso para que el usuario confirme
+        return;
+      }
+    }
+
+    if (!form.date) {
+      setError(match ? "Indica la fecha del reingreso" : "Indica la fecha del lead");
+      return;
+    }
+
+    if (match) {
+      setError("");
+      const ok = await onReactivate(match.id, {
+        newInterest: form.interest.trim() || undefined,
+        newSource: form.source.trim() || undefined,
+        returnDate: fromInputDate(form.date),
+        note: `Reingreso: ${form.interest.trim() || "sin interés especificado"} vía ${
+          form.source.trim() || "sin origen"
+        }`,
+      });
+      if (ok) onClose();
+      return;
+    }
+
+    if (!form.fullName.trim()) {
+      setError("El nombre es obligatorio");
+      return;
+    }
+    if (!form.source.trim()) {
+      setError("El origen es obligatorio");
       return;
     }
     setError("");
 
-    if (duplicateWarning) {
-      const ok = await onReactivate(duplicateWarning.id, {
-        newInterest: form.interest || undefined,
-        newSource: form.source || undefined,
-        note: `Reingreso: ${form.interest || "nuevo interés"} vía ${form.source || "sin especificar"}`,
-      });
-      if (ok) handleClose();
-      return;
-    }
-    const dateISO = new Date(`${form.date}T12:00:00`).toISOString();
+    const result = await onCreate({
+      fullName: form.fullName.trim(),
+      phone,
+      source: form.source.trim(),
+      department: form.department,
+      interest: form.interest.trim() || undefined,
+      date: fromInputDate(form.date),
+    });
 
-    const ok = await onCreate({ ...form, phone: cleanPhone, date: dateISO });
-    if (ok) handleClose();
-    if (ok !== false) reset();
+    if (result?.ok) {
+      onClose();
+    } else if (result?.duplicate) {
+      // El servidor detectó el duplicado (carrera con otro usuario): pasa a modo reingreso
+      setDuplicate(result.duplicate);
+      setCheckedPhone(phone);
+    }
   };
 
+  const isReturn = !!duplicate;
+
   return (
-    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-6">
+    <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-6 max-h-[90vh] overflow-y-auto">
         <div className="flex justify-between items-center mb-4">
           <h3 className="text-lg font-semibold text-gray-900">
-            {duplicateWarning ? "Reingreso de Lead" : "Nuevo Lead"}
+            {isReturn ? "Registrar reingreso" : "Nuevo Lead"}
           </h3>
-          <button onClick={handleClose}>
+          <button type="button" onClick={handleClose} aria-label="Cerrar">
             <X className="w-5 h-5 text-gray-400 hover:text-gray-600 cursor-pointer" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3">
-          <div>
-            <label className="text-xs font-medium text-gray-500">
-              Nombre completo *
-            </label>
+          <Field label="Teléfono" required>
+            <div className="relative">
+              <input
+                autoFocus
+                inputMode="tel"
+                value={form.phone}
+                onBlur={handlePhoneBlur}
+                onChange={handlePhoneChange}
+                className={inputClass}
+                placeholder="Ej. 744 123 4567"
+              />
+              {checking && (
+                <Loader2 className="w-4 h-4 text-gray-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2 mt-0.5" />
+              )}
+            </div>
+          </Field>
+
+          {isReturn && (
+            <div className="bg-orange-50 border border-orange-200 rounded-md p-3 text-sm">
+              <p className="flex items-center gap-1.5 text-orange-800 font-medium">
+                <RefreshCcw className="w-4 h-4" /> Este teléfono ya está registrado
+              </p>
+              <p className="text-orange-700 text-xs mt-1">
+                {duplicate.fullName} · {duplicate.department} · {duplicate.status} · último
+                contacto {formatDate(duplicate.lastContactAt || duplicate.date)} (hace{" "}
+                {duplicate.daysSince} días)
+              </p>
+              {duplicate.isTrash && (
+                <p className="text-orange-700 text-xs mt-1">
+                  Estaba marcado como basura: al registrar el reingreso se restaura.
+                </p>
+              )}
+              <p className="text-orange-600 text-xs mt-1">
+                No se crea un lead nuevo: se registra el reingreso en su historial.
+              </p>
+            </div>
+          )}
+
+          <Field label="Nombre completo" required={!isReturn}>
             <input
-              autoFocus
-              value={
-                duplicateWarning ? duplicateWarning.fullName : form.fullName
-              }
-              onChange={(e) => setForm({ ...form, fullName: e.target.value })}
-              className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm mt-1 focus:outline-none focus:border-brand"
+              value={isReturn ? duplicate.fullName : form.fullName}
+              onChange={set("fullName")}
+              className={inputClass}
               placeholder="Ej. Juan Pérez"
-              disabled={!!duplicateWarning}
+              disabled={isReturn}
             />
-          </div>
+          </Field>
 
-          <div>
-            <label className="text-xs font-medium text-gray-500">
-              Teléfono *
-            </label>
+          <Field
+            label={isReturn ? "Fecha del reingreso" : "Fecha del lead"}
+            required
+            hint={isReturn ? "Si el contacto fue el mes pasado, pon esa fecha." : undefined}
+          >
             <input
-              value={form.phone}
-              onBlur={handlePhoneBlur}
-              onChange={(e) => {
-                setForm({ ...form, phone: e.target.value });
-                setDuplicateWarning(null);
-              }}
-              className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm mt-1 focus:outline-none focus:border-brand"
-              placeholder="Ej. 744 123 4567"
+              type="date"
+              value={form.date}
+              max={todayInputDate()}
+              onChange={set("date")}
+              className={inputClass}
+              required
             />
-          </div>
+          </Field>
 
-          {!duplicateWarning && (
-            <div>
-              <label className="text-xs font-medium text-gray-500">
-                Origen
-              </label>
-              <input
-                value={form.source}
-                onChange={(e) => setForm({ ...form, source: e.target.value })}
-                className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm mt-1 focus:outline-none focus:border-brand"
-                placeholder="Facebook, referido, walk-in..."
-              />
-            </div>
-          )}
-          {!duplicateWarning && (
-            <div>
-              <label className="text-xs font-medium text-gray-500">
-                Fecha del Lead *
-              </label>
-              <input
-                type="date"
-                value={form.date}
-                onChange={(e) => setForm({ ...form, date: e.target.value })}
-                className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm mt-1 focus:outline-none focus:border-brand"
-                required
-              />
-            </div>
-          )}
+          <Field label={isReturn ? "Origen de este contacto" : "Origen"} required={!isReturn}>
+            <input
+              value={form.source}
+              onChange={set("source")}
+              className={inputClass}
+              placeholder="Facebook, referido, walk-in..."
+            />
+          </Field>
 
-          {duplicateWarning && (
-            <div>
-              <label className="text-xs font-medium text-gray-500">
-                Nuevo interés / motivo de contacto
-              </label>
-              <input
-                value={form.interest}
-                onChange={(e) => setForm({ ...form, interest: e.target.value })}
-                className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm mt-1 focus:outline-none focus:border-brand"
-                placeholder="Ej. Servicio de mantenimiento"
-              />
-            </div>
-          )}
+          <Field label={isReturn ? "Nuevo interés / motivo" : "Interés"}>
+            <input
+              value={form.interest}
+              onChange={set("interest")}
+              className={inputClass}
+              placeholder="Ej. Corolla, servicio de mantenimiento"
+            />
+          </Field>
 
-          {!duplicateWarning && (
-            <div>
-              <label className="text-xs font-medium text-gray-500">Área</label>
-              <select
-                value={form.department}
-                onChange={(e) =>
-                  setForm({ ...form, department: e.target.value })
-                }
-                className="w-full border border-gray-200 rounded-md px-3 py-2 text-sm mt-1 focus:outline-none focus:border-brand"
-              >
-                <option value="NUEVOS">Nuevos</option>
-                <option value="SERVICIO">Citas de Servicio</option>
-                <option value="OPERADOR">Operador</option>
-                <option value="REFACCIONES">Refacciones</option>
-                <option value="DIGITAL">Digital</option>
-                <option value="SEMINUEVOS">SEMINUEVOS</option>
+          {!isReturn && (
+            <Field label="Área">
+              <select value={form.department} onChange={set("department")} className={inputClass}>
+                {departmentOptions.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
               </select>
-            </div>
+            </Field>
           )}
 
           {error && <p className="text-xs text-red-500">{error}</p>}
-
-          {duplicateWarning && (
-            <div className="bg-blue-50 border border-blue-200 rounded-md p-3 text-sm">
-              <p className="text-blue-700 font-medium">
-                Este teléfono ya existe: {duplicateWarning.fullName} (hace{" "}
-                {duplicateWarning.daysSince} días, {duplicateWarning.status})
-              </p>
-              <p className="text-blue-600 text-xs mt-1">
-                No se creará un lead nuevo. Se agregará este contacto como
-                seguimiento al historial del lead existente.
-              </p>
-            </div>
-          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button
@@ -225,15 +301,17 @@ export const CreateLeadModal = ({
             </button>
             <button
               type="submit"
-              disabled={creating}
+              disabled={creating || checking}
               className="flex items-center gap-2 px-4 py-2 text-sm bg-brand text-white rounded-md hover:bg-[#e8543b] disabled:opacity-50 cursor-pointer"
             >
-              {duplicateWarning && <ArrowRightCircle className="w-4 h-4" />}
+              {isReturn && <ArrowRightCircle className="w-4 h-4" />}
               {creating
                 ? "Guardando..."
-                : duplicateWarning
-                  ? "Registrar Seguimiento"
-                  : "Crear Lead"}
+                : checking
+                  ? "Verificando..."
+                  : isReturn
+                    ? "Registrar reingreso"
+                    : "Crear Lead"}
             </button>
           </div>
         </form>
