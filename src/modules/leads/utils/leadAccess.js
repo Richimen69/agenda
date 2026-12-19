@@ -5,7 +5,7 @@
 // Departamentos que puede ver/editar quien NO es LEADS_ADMIN (AuxTable)
 export const AUX_DEPARTMENTS = ["NUEVOS", "SEMINUEVOS", "DIGITAL"];
 
-const FULL_ACCESS_ROLES = ["LEADS_ADMIN"];
+const FULL_ACCESS_ROLES = ["LEADS_ADMIN", "LEADS_AUX"];
 
 export function hasFullLeadAccess(user) {
   return (user?.moduleRoles || []).some((role) =>
