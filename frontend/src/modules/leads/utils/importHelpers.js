@@ -35,11 +35,32 @@ const localNoonISO = (y, m, d) => {
   return date.toISOString();
 };
 
+const SLASH_DATE = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?:[\sT]|$)/;
+
+/**
+ * Decide si una columna de fechas en texto viene como DD/MM o MM/DD revisando todos sus valores:
+ * si algún primer número es > 12 es DD/MM; si algún segundo número es > 12 es MM/DD.
+ * Si nada lo distingue se asume DD/MM (formato México).
+ */
+export function detectDateOrder(values) {
+  let dmy = false;
+  let mdy = false;
+  for (const value of values) {
+    if (value instanceof Date) continue;
+    const match = String(value ?? "").trim().match(SLASH_DATE);
+    if (!match) continue;
+    if (+match[1] > 12) dmy = true;
+    if (+match[2] > 12) mdy = true;
+  }
+  return mdy && !dmy ? "MDY" : "DMY";
+}
+
 /**
  * Acepta: Date, número de serie de Excel, YYYY-MM-DD, DD/MM/YYYY, DD/MM/YY (con o sin hora).
+ * order = "DMY" | "MDY" para fechas con diagonales (ver detectDateOrder).
  * Siempre devuelve el día a mediodía local para que la zona horaria no lo recorra.
  */
-export function normalizeDate(value) {
+export function normalizeDate(value, order = "DMY") {
   if (value === null || value === undefined || value === "") return null;
 
   if (value instanceof Date) {
@@ -64,12 +85,13 @@ export function normalizeDate(value) {
   let match = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
   if (match) return localNoonISO(+match[1], +match[2], +match[3]);
 
-  // DD/MM/YYYY o DD/MM/YY (formato México)
-  match = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?:[\sT]|$)/);
+  // DD/MM/YYYY (México) o MM/DD/YYYY (Excel en inglés), con año de 2 o 4 dígitos
+  match = str.match(SLASH_DATE);
   if (match) {
     let year = +match[3];
     if (year < 100) year += 2000;
-    return localNoonISO(year, +match[2], +match[1]);
+    const [day, month] = order === "MDY" ? [+match[2], +match[1]] : [+match[1], +match[2]];
+    return localNoonISO(year, month, day);
   }
 
   const parsed = new Date(str);
@@ -135,7 +157,7 @@ export const LEAD_FIELDS = [
     label: "Tiempo de contacto",
     transform: normalizeFloat,
     warnIfUnparsed: true,
-    aliases: ["t. contacto", "t contacto", "tiempo"],
+    aliases: ["t. contacto", "t contacto", "tiempo", "tiempo de primer contacto"],
   },
   {
     key: "assignment",
@@ -158,7 +180,7 @@ export const LEAD_FIELDS = [
     label: "Monto Generado",
     transform: normalizeFloat,
     warnIfUnparsed: true,
-    aliases: ["monto", "importe", "venta $"],
+    aliases: ["monto", "importe", "venta $", "$"],
   },
   { key: "isReturning", label: "Reingreso", transform: normalizeBoolean },
 
@@ -228,12 +250,17 @@ export function autoMapColumns(headers) {
   return mapping;
 }
 
+const cellToText = (value) =>
+  value instanceof Date
+    ? value.toLocaleDateString("es-MX", { day: "2-digit", month: "2-digit", year: "numeric" })
+    : String(value ?? "").trim();
+
 /** Primeros valores no vacíos de una columna, para mostrar ejemplos en el mapeo */
 export function getSampleValues(rows, header, count = 2) {
   if (!header) return [];
   const samples = [];
   for (const row of rows) {
-    const v = String(row[header] ?? "").trim();
+    const v = cellToText(row[header]);
     if (v) samples.push(v.length > 28 ? `${v.slice(0, 28)}…` : v);
     if (samples.length >= count) break;
   }
@@ -245,6 +272,11 @@ export function getSampleValues(rows, header, count = 2) {
  * Devuelve [{ data, warnings, rowNumber }] sin filas fantasma.
  */
 export function applyColumnMapping(rows, mapping) {
+  // El orden día/mes se decide una vez para toda la columna de fecha
+  const dateOrder = mapping.date
+    ? detectDateOrder(rows.map((r) => r[mapping.date]))
+    : "DMY";
+
   return rows
     .map((row) => {
       const data = {};
@@ -255,7 +287,7 @@ export function applyColumnMapping(rows, mapping) {
         const sourceColumn = mapping[field.key];
         if (!sourceColumn) return;
         const raw = row[sourceColumn];
-        const hasRaw = String(raw ?? "").trim() !== "";
+        const hasRaw = raw instanceof Date || String(raw ?? "").trim() !== "";
 
         if (field.isComment) {
           const comment = field.buildComment(raw);
@@ -276,9 +308,10 @@ export function applyColumnMapping(rows, mapping) {
           return;
         }
 
-        const value = field.transform
-          ? field.transform(raw)
-          : String(raw ?? "").trim();
+        let value;
+        if (field.key === "date") value = normalizeDate(raw, dateOrder);
+        else if (field.transform) value = field.transform(raw);
+        else value = cellToText(raw);
         data[field.key] = value;
 
         if (field.warnIfUnparsed && hasRaw && (value === null || value === undefined)) {
@@ -441,7 +474,7 @@ function uniqueHeaders(rawHeaders) {
   });
 }
 
-function rowsToParsed(rows2D) {
+export function rowsToParsed(rows2D) {
   if (!rows2D.length) return { headers: [], rows: [], headerRowNumber: 1 };
   const headerIndex = detectHeaderRowIndex(rows2D);
   const headers = uniqueHeaders(rows2D[headerIndex]);
@@ -479,13 +512,16 @@ export function parseImportFile(file) {
         try {
           const workbook = XLSX.read(e.target.result, { type: "array", cellDates: true });
           const sheet = workbook.Sheets[workbook.SheetNames[0]];
-          const rows2D = XLSX.utils.sheet_to_json(sheet, {
-            header: 1,
-            defval: "",
-            raw: false,
-            dateNF: "yyyy-mm-dd",
-            blankrows: true,
-          });
+          // raw: true para recibir las fechas como Date reales. Con raw: false SheetJS las
+          // convierte a texto en formato de EE.UU. ("12/11/26" = 11 de diciembre) y se
+          // leían como 12 de noviembre o, si el día pasaba de 12, se perdían.
+          const rows2D = XLSX.utils
+            .sheet_to_json(sheet, { header: 1, defval: "", raw: true, blankrows: true })
+            .map((r) =>
+              r.map((cell) =>
+                cell instanceof Date ? cell : cell === null || cell === undefined ? "" : String(cell),
+              ),
+            );
           resolve(rowsToParsed(rows2D));
         } catch (err) {
           reject(err);
