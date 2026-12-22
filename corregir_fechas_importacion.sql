@@ -224,7 +224,7 @@ WHERE l."createdAt" >= TIMESTAMP '2026-12-11 06:00:00'
   AND (l.date AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date <> f.fecha
 ORDER BY f.fecha, l.id;
 
--- ===== VISTA PREVIA 2: REINGRESOS registrados por la importación =====
+-- ===== VISTA PREVIA 2: REINGRESOS de esta importación (quedaron con 12/11 o 21/12; se esperan 16) =====
 SELECT l.id, l."fullName", l.phone,
        (c."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date AS fecha_actual,
        f.fecha AS fecha_correcta
@@ -233,6 +233,7 @@ JOIN "Lead" l ON l.id = c."leadId"
 JOIN fix_fechas f ON f.phone = l.phone
 WHERE c.type = 'SYSTEM_REACTIVATED'
   AND c.text LIKE 'Reingreso vía importación%'
+  AND (c."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date IN (DATE '2026-11-12', DATE '2026-12-21') -- solo los de ESTA importación
   AND (c."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date <> f.fecha
 ORDER BY f.fecha, l.id;
 
@@ -252,6 +253,7 @@ FROM "Lead" l, fix_fechas f
 WHERE l.id = c."leadId" AND f.phone = l.phone
   AND c.type = 'SYSTEM_REACTIVATED'
   AND c.text LIKE 'Reingreso vía importación%'
+  AND (c."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date IN (DATE '2026-11-12', DATE '2026-12-21') -- solo los de ESTA importación
   AND (c."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date <> f.fecha;
 
 -- 3) lastReturnedAt = último reingreso real de cada lead afectado
@@ -274,6 +276,7 @@ SELECT
       AND (l.date AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date <> f.fecha) AS leads_pendientes,
   (SELECT COUNT(*) FROM "LeadComment" c JOIN "Lead" l ON l.id = c."leadId" JOIN fix_fechas f ON f.phone = l.phone
     WHERE c.type = 'SYSTEM_REACTIVATED' AND c.text LIKE 'Reingreso vía importación%'
+  AND (c."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date IN (DATE '2026-11-12', DATE '2026-12-21') -- solo los de ESTA importación
       AND (c."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date <> f.fecha) AS reingresos_pendientes;
 
 -- Ahora escribe:  COMMIT;   (guardar)   o   ROLLBACK;   (deshacer)
