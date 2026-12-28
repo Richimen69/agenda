@@ -515,15 +515,51 @@ export const getVehiclesByCategory = async (req, res) => {
 export const updateVehicle = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, engine, power, traction, torque, coverUrl, documentIds } = req.body;
+    const { name, engine, power, traction, torque, coverUrl, documentIds, categoryId } = req.body;
     const cleanName = name === undefined ? undefined : String(name).trim();
     if (cleanName === "") throw httpError(400, "El nombre no puede quedar vacío");
 
     const vehicle = await prisma.$transaction(async (tx) => {
+      // ── Mover a otra carpeta ──
+      if (categoryId !== undefined) {
+        if (!categoryId) throw httpError(400, "Elige una carpeta de destino");
+        const current = await tx.vehicle.findUnique({
+          where: { id },
+          select: { categoryId: true, folderId: true },
+        });
+        if (!current) throw httpError(404, "Vehículo no encontrado");
+
+        if (categoryId !== current.categoryId) {
+          // El destino no puede ser la carpeta del vehículo ni algo dentro de ella
+          let cursor = categoryId;
+          let first = true;
+          while (cursor) {
+            const folder = await tx.documentCategory.findUnique({
+              where: { id: cursor },
+              select: { id: true, parentId: true },
+            });
+            if (!folder)
+              throw httpError(first ? 404 : 400, first ? "La carpeta de destino no existe" : "Carpeta inválida");
+            if (current.folderId && folder.id === current.folderId)
+              throw httpError(400, "No puedes mover el vehículo dentro de su propia carpeta");
+            cursor = folder.parentId;
+            first = false;
+          }
+          // Su carpeta (con Álbum, Documentos y versiones) se mueve con él
+          if (current.folderId) {
+            await tx.documentCategory.updateMany({
+              where: { id: current.folderId },
+              data: { parentId: categoryId },
+            });
+          }
+        }
+      }
+
       const updated = await tx.vehicle.update({
         where: { id },
         data: {
           name: cleanName,
+          categoryId: categoryId || undefined,
           engine,
           power,
           traction,
