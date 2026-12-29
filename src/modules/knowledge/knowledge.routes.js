@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getUploadUrl, createDocument, getDocuments, getCategories, getSidebarMenu, createCategory, updateCategory, deleteCategory, getCategoryById, deleteDocument, searchKnowledge, createVehicle, deleteVehicle, getVehiclesByCategory, updateVehicle, getVehicles, updateDocument, createVehicleVersion, updateVehicleVersion, deleteVehicleVersion } from './knowledge.controller.js';
+import { getUploadUrl, createDocument, getDocuments, getCategories, getSidebarMenu, createCategory, updateCategory, deleteCategory, getCategoryById, deleteDocument, searchKnowledge, createVehicle, deleteVehicle, getVehiclesByCategory, updateVehicle, getVehicles, updateDocument, createVehicleVersion, updateVehicleVersion, deleteVehicleVersion, createVehicleColor, updateVehicleColor, deleteVehicleColor } from './knowledge.controller.js';
 import { verifyToken } from '../../shared/auth/auth.middleware.js';
 
 const router = Router();
@@ -26,5 +26,10 @@ router.put('/documents/:id', verifyToken, updateDocument);
 router.post('/vehicles/:id/versions', verifyToken, createVehicleVersion);
 router.put('/vehicle-versions/:id', verifyToken, updateVehicleVersion);
 router.delete('/vehicle-versions/:id', verifyToken, deleteVehicleVersion);
+
+// Colores de una versión
+router.post('/vehicle-versions/:id/colors', verifyToken, createVehicleColor);
+router.put('/vehicle-colors/:id', verifyToken, updateVehicleColor);
+router.delete('/vehicle-colors/:id', verifyToken, deleteVehicleColor);
 
 export default router;

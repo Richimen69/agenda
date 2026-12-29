@@ -76,10 +76,10 @@ const ensureVehicleFolders = async (tx, vehicle) => {
 };
 
 // Crea la versión con sus subcarpetas: Álbum › <versión> y Documentos › <versión>
-const createVersionWithFolders = async (tx, vehicle, data, order) => {
+const createVersionWithFolders = async (tx, vehicle, data, order, colors = []) => {
   const album = await createFolder(tx, data.name, vehicle.albumFolderId, ALBUM_FOLDER.icon);
   const docs = await createFolder(tx, data.name, vehicle.docsFolderId, DOCS_FOLDER.icon);
-  return tx.vehicleVersion.create({
+  const version = await tx.vehicleVersion.create({
     data: {
       ...data,
       order,
@@ -88,11 +88,71 @@ const createVersionWithFolders = async (tx, vehicle, data, order) => {
       docsFolderId: docs.id,
     },
   });
+  const created = [];
+  for (let i = 0; i < colors.length; i++) {
+    created.push(await createColorWithFolder(tx, version, colors[i], i));
+  }
+  return { ...version, colors: created };
 };
 
 const hasDuplicateNames = (names) => {
   const lower = names.map((n) => n.toLowerCase());
   return new Set(lower).size !== lower.length;
+};
+
+// ── Colores (solo en el Álbum): Álbum › <versión> › <color> ──
+const COLOR_FOLDER_ICON = "Palette";
+const HEX_RE = /^#[0-9a-f]{6}$/i;
+const COLOR_FIELDS = ["hex", "coverUrl"];
+
+const cleanHex = (value) => {
+  const hex = cleanText(value);
+  return hex && HEX_RE.test(hex) ? hex.toLowerCase() : null;
+};
+
+const pickColorData = (c = {}) => ({
+  name: String(c.name ?? "").trim(),
+  hex: cleanHex(c.hex),
+  coverUrl: cleanText(c.coverUrl) ?? null,
+});
+
+const pickColorList = (list) => {
+  const colors = (Array.isArray(list) ? list : []).map(pickColorData).filter((c) => c.name);
+  if (hasDuplicateNames(colors.map((c) => c.name)))
+    throw httpError(400, "Hay colores repetidos en la misma versión");
+  return colors;
+};
+
+// Garantiza que la versión tenga su carpeta en el Álbum (por si se borró a mano)
+const ensureVersionAlbum = async (tx, version) => {
+  if (version.albumFolderId) {
+    const exists = await tx.documentCategory.findUnique({
+      where: { id: version.albumFolderId },
+      select: { id: true },
+    });
+    if (exists) return version;
+  }
+  const vehicle = await ensureVehicleFolders(
+    tx,
+    await tx.vehicle.findUnique({ where: { id: version.vehicleId } }),
+  );
+  const album = await createFolder(tx, version.name, vehicle.albumFolderId, ALBUM_FOLDER.icon);
+  return tx.vehicleVersion.update({
+    where: { id: version.id },
+    data: { albumFolderId: album.id },
+  });
+};
+
+const createColorWithFolder = async (tx, version, data, order) => {
+  const folder = await createFolder(tx, data.name, version.albumFolderId, COLOR_FOLDER_ICON);
+  return tx.vehicleColor.create({
+    data: { ...data, order, versionId: version.id, albumFolderId: folder.id },
+  });
+};
+
+const VERSIONS_INCLUDE = {
+  orderBy: [{ order: "asc" }, { createdAt: "asc" }],
+  include: { colors: { orderBy: [{ order: "asc" }, { createdAt: "asc" }] } },
 };
 
 // ==========================================
@@ -305,7 +365,7 @@ export const getCategoryById = async (req, res) => {
         vehicles: {
           include: {
             documents: true, // vínculo directo (vehículos anteriores)
-            versions: { orderBy: [{ order: "asc" }, { createdAt: "asc" }] },
+            versions: VERSIONS_INCLUDE,
           },
           orderBy: { createdAt: "desc" },
         },
@@ -319,8 +379,10 @@ export const getCategoryById = async (req, res) => {
     const folderIds = new Set();
     for (const v of category.vehicles) {
       [v.albumFolderId, v.docsFolderId].forEach((f) => f && folderIds.add(f));
-      for (const ver of v.versions)
+      for (const ver of v.versions) {
         [ver.albumFolderId, ver.docsFolderId].forEach((f) => f && folderIds.add(f));
+        for (const col of ver.colors) col.albumFolderId && folderIds.add(col.albumFolderId);
+      }
     }
 
     const folderDocs = folderIds.size
@@ -341,7 +403,13 @@ export const getCategoryById = async (req, res) => {
       // Lo que está en la carpeta de una versión pertenece SOLO a esa versión,
       // aunque además se haya vinculado al vehículo al subirlo
       const versionFolderIds = new Set(
-        v.versions.flatMap((ver) => [ver.albumFolderId, ver.docsFolderId]).filter(Boolean),
+        v.versions
+          .flatMap((ver) => [
+            ver.albumFolderId,
+            ver.docsFolderId,
+            ...ver.colors.map((col) => col.albumFolderId),
+          ])
+          .filter(Boolean),
       );
       const linkedGeneral = v.documents.filter((d) => !versionFolderIds.has(d.categoryId));
       return {
@@ -350,7 +418,9 @@ export const getCategoryById = async (req, res) => {
       documents: uniqueById([...docsIn(v.albumFolderId, v.docsFolderId), ...linkedGeneral]),
       versions: v.versions.map((ver) => ({
         ...ver,
+        // Generales de la versión (raíz de su álbum y sus documentos), sin los de colores
         documents: docsIn(ver.albumFolderId, ver.docsFolderId),
+        colors: ver.colors.map((col) => ({ ...col, documents: docsIn(col.albumFolderId) })),
       })),
       };
     });
@@ -447,9 +517,9 @@ export const createVehicle = async (req, res) => {
       throw httpError(400, "El nombre y la carpeta son obligatorios");
 
     const versionList = (Array.isArray(versions) ? versions : [])
-      .map(pickVersionData)
-      .filter((v) => v.name);
-    if (hasDuplicateNames(versionList.map((v) => v.name)))
+      .map((v) => ({ data: pickVersionData(v), colors: pickColorList(v?.colors) }))
+      .filter((v) => v.data.name);
+    if (hasDuplicateNames(versionList.map((v) => v.data.name)))
       throw httpError(400, "Hay versiones con el mismo nombre");
 
     // Todo o nada: vehículo + carpetas + versiones
@@ -468,11 +538,12 @@ export const createVehicle = async (req, res) => {
       });
       const withFolders = await ensureVehicleFolders(tx, created);
       for (let i = 0; i < versionList.length; i++) {
-        await createVersionWithFolders(tx, withFolders, versionList[i], i);
+        const { data, colors } = versionList[i];
+        await createVersionWithFolders(tx, withFolders, data, i, colors);
       }
       return tx.vehicle.findUnique({
         where: { id: created.id },
-        include: { versions: { orderBy: { order: "asc" } } },
+        include: { versions: VERSIONS_INCLUDE },
       });
     });
 
@@ -572,7 +643,7 @@ export const updateVehicle = async (req, res) => {
             },
           }),
         },
-        include: { documents: true, versions: { orderBy: { order: "asc" } } },
+        include: { documents: true, versions: VERSIONS_INCLUDE },
       });
       // La carpeta del vehículo se llama igual que él
       if (cleanName && updated.folderId) {
@@ -641,6 +712,7 @@ export const createVehicleVersion = async (req, res) => {
     const { id } = req.params;
     const data = pickVersionData(req.body);
     if (!data.name) throw httpError(400, "La versión necesita un nombre");
+    const colors = pickColorList(req.body.colors);
 
     const version = await prisma.$transaction(async (tx) => {
       const vehicle = await tx.vehicle.findUnique({
@@ -654,7 +726,7 @@ export const createVehicleVersion = async (req, res) => {
       // Si el vehículo es de antes (sin carpetas), se le crean aquí
       const withFolders = await ensureVehicleFolders(tx, vehicle);
       const order = Number.isInteger(req.body.order) ? req.body.order : vehicle.versions.length;
-      return createVersionWithFolders(tx, withFolders, data, order);
+      return createVersionWithFolders(tx, withFolders, data, order, colors);
     });
 
     res.status(201).json(version);
@@ -715,5 +787,86 @@ export const deleteVehicleVersion = async (req, res) => {
   } catch (error) {
     if (error.code === "P2025") return res.status(404).json({ error: "Versión no encontrada" });
     sendError(res, error, "Error al eliminar la versión");
+  }
+};
+
+// ==========================================
+// COLORES DE UNA VERSIÓN (solo Álbum de fotos)
+// ==========================================
+export const createVehicleColor = async (req, res) => {
+  try {
+    const { id } = req.params; // id de la versión
+    const data = pickColorData(req.body);
+    if (!data.name) throw httpError(400, "El color necesita un nombre");
+
+    const color = await prisma.$transaction(async (tx) => {
+      const version = await tx.vehicleVersion.findUnique({
+        where: { id },
+        include: { colors: { select: { name: true } } },
+      });
+      if (!version) throw httpError(404, "Versión no encontrada");
+      if (hasDuplicateNames([...version.colors.map((c) => c.name), data.name]))
+        throw httpError(409, `Ya existe un color llamado “${data.name}” en esta versión`);
+
+      const withAlbum = await ensureVersionAlbum(tx, version);
+      const order = Number.isInteger(req.body.order) ? req.body.order : version.colors.length;
+      return createColorWithFolder(tx, withAlbum, data, order);
+    });
+
+    res.status(201).json(color);
+  } catch (error) {
+    sendError(res, error, "Error al crear el color");
+  }
+};
+
+export const updateVehicleColor = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const data = {};
+    if ("name" in req.body) {
+      data.name = String(req.body.name ?? "").trim();
+      if (!data.name) throw httpError(400, "El color necesita un nombre");
+    }
+    if ("hex" in req.body) data.hex = cleanHex(req.body.hex);
+    if ("coverUrl" in req.body) data.coverUrl = cleanText(req.body.coverUrl) ?? null;
+    if (Number.isInteger(req.body.order)) data.order = req.body.order;
+
+    const color = await prisma.$transaction(async (tx) => {
+      const current = await tx.vehicleColor.findUnique({ where: { id } });
+      if (!current) throw httpError(404, "Color no encontrado");
+
+      if (data.name && data.name !== current.name) {
+        const siblings = await tx.vehicleColor.findMany({
+          where: { versionId: current.versionId, NOT: { id } },
+          select: { name: true },
+        });
+        if (hasDuplicateNames([...siblings.map((s) => s.name), data.name]))
+          throw httpError(409, `Ya existe un color llamado “${data.name}” en esta versión`);
+        // Su carpeta se renombra junto con el color
+        if (current.albumFolderId)
+          await tx.documentCategory.updateMany({
+            where: { id: current.albumFolderId },
+            data: { name: data.name },
+          });
+      }
+
+      return tx.vehicleColor.update({ where: { id }, data });
+    });
+
+    res.status(200).json(color);
+  } catch (error) {
+    sendError(res, error, "Error al actualizar el color");
+  }
+};
+
+export const deleteVehicleColor = async (req, res) => {
+  try {
+    const { id } = req.params;
+    // Su carpeta y sus fotos se conservan
+    await prisma.vehicleColor.delete({ where: { id } });
+    res.status(200).json({ success: true });
+  } catch (error) {
+    if (error.code === "P2025") return res.status(404).json({ error: "Color no encontrado" });
+    sendError(res, error, "Error al eliminar el color");
   }
 };

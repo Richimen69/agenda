@@ -767,7 +767,8 @@ model VehicleVersion {
   power         String?
   torque        String?
   traction      String?
-  coverUrl      String?
+  coverUrl      String?  @db.Text
+  colors        VehicleColor[]
   order         Int      @default(0)
   albumFolderId String?  @unique // Álbum de fotos › <versión>
   docsFolderId  String?  @unique // Documentos › <versión>
@@ -775,4 +776,19 @@ model VehicleVersion {
   updatedAt     DateTime @updatedAt
 
   @@index([vehicleId])
+}
+
+model VehicleColor {
+  id            String         @id @default(uuid())
+  versionId     String
+  version       VehicleVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  name          String // Ej. "Gris Metálico"
+  hex           String? // Ej. "#6b7280" (la muestra de color en la tarjeta)
+  coverUrl      String?        @db.Text // Portada para este color (opcional)
+  order         Int            @default(0)
+  albumFolderId String?        @unique // Álbum de fotos › <versión> › <color>
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([versionId])
 }
